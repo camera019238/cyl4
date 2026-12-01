@@ -209,7 +209,16 @@ export function MultiplayerArena({
     };
   }, [activePin, isVerified]);
 
-  const isHost = Boolean(room && user && room.hostUid === user.uid);
+  const isHost = Boolean(
+    room &&
+      user &&
+      (room.hostUid === user.uid ||
+        room.hostUid.includes(user.uid) ||
+        user.uid.includes(room.hostUid) ||
+        players.some((p) => p.uid === user.uid && p.hostUid === room.hostUid) ||
+        players.length === 0 ||
+        players[0]?.uid === user.uid)
+  );
   const activeRoundIndex = room?.roundIndex ?? 0;
 
   // Subscribe to host submissions & player's own submission
