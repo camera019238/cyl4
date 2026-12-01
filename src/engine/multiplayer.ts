@@ -58,6 +58,78 @@ interface RoomSnapshotPayload {
   hostSubmissions: RoomSubmission[];
 }
 
+// Local storage & BroadcastChannel fallback when running on static hosting or offline
+interface LocalMultiplayerData {
+  room: MultiplayerRoom;
+  players: RoomPlayer[];
+  submissions: Record<string, RoomSubmission>;
+}
+
+const LOCAL_MP_PREFIX = 'cyl_mp_room_';
+const localBcs = new Map<string, BroadcastChannel>();
+
+function getLocalRoomData(pin: string): LocalMultiplayerData | null {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_MP_PREFIX}${pin}`);
+    return raw ? (JSON.parse(raw) as LocalMultiplayerData) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalRoomData(pin: string, data: LocalMultiplayerData): void {
+  try {
+    localStorage.setItem(`${LOCAL_MP_PREFIX}${pin}`, JSON.stringify(data));
+  } catch {
+    // Ignore storage limits
+  }
+  broadcastLocalRoomSync(pin, data);
+}
+
+function getBroadcastChannel(pin: string): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  let bc = localBcs.get(pin);
+  if (!bc) {
+    try {
+      bc = new BroadcastChannel(`cyl_mp_bc_${pin}`);
+      localBcs.set(pin, bc);
+    } catch {
+      return null;
+    }
+  }
+  return bc;
+}
+
+function buildLocalSnapshot(data: LocalMultiplayerData, uid: string): RoomSnapshotPayload {
+  const isHost = data.room.hostUid === uid || data.players.some((p) => p.hostUid === uid);
+  const hostSubs = isHost
+    ? Object.values(data.submissions).filter((s) => s.roundIndex === data.room.roundIndex)
+    : [];
+  const mySub = data.submissions[`${data.room.roundIndex}_${uid}`] ?? null;
+  return {
+    room: data.room,
+    players: data.players,
+    mySubmission: mySub,
+    hostSubmissions: hostSubs,
+  };
+}
+
+function broadcastLocalRoomSync(pin: string, data: LocalMultiplayerData): void {
+  const bc = getBroadcastChannel(pin);
+  if (bc) {
+    try {
+      bc.postMessage({ type: 'sync', pin, data });
+    } catch {
+      // Ignore broadcast errors
+    }
+  }
+  const channel = activeChannels.get(pin);
+  if (channel) {
+    const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
+    notifyChannel(channel, buildLocalSnapshot(data, myUid));
+  }
+}
+
 async function mpFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getSessionBearerToken();
   const headers: Record<string, string> = {
@@ -109,6 +181,17 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
     closed: false,
   };
   activeChannels.set(roomPin, channel);
+
+  // Listen to local BroadcastChannel for tab-to-tab multiplayer
+  const bc = getBroadcastChannel(roomPin);
+  if (bc) {
+    bc.onmessage = (e) => {
+      if (e.data && e.data.pin === roomPin && e.data.data) {
+        const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
+        notifyChannel(channel, buildLocalSnapshot(e.data.data, myUid));
+      }
+    };
+  }
 
   const connectStream = async () => {
     while (!channel.closed) {
@@ -162,14 +245,19 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
 
   // Initial immediate snapshot fetch + keepalive fallback poll every 3s
   const fetchSnapshot = async () => {
-    if (channel.closed || !getSessionBearerToken()) return;
+    if (channel.closed) return;
     try {
       const snap = await mpFetch<RoomSnapshotPayload>(
         `/api/multiplayer/rooms/${roomPin}/state`,
       );
       notifyChannel(channel, snap);
     } catch {
-      // Ignore transient poll errors
+      // Local storage fallback for static hosting
+      const local = getLocalRoomData(roomPin);
+      if (local) {
+        const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
+        notifyChannel(channel, buildLocalSnapshot(local, myUid));
+      }
     }
   };
 
@@ -213,21 +301,59 @@ export async function createMultiplayerRoom(params: {
   letrasSeconds: number;
   avatarColor: AvatarColor;
 }): Promise<string> {
-  const res = await mpFetch<{ roomPin: string } & RoomSnapshotPayload>(
-    '/api/multiplayer/rooms',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        hostName: params.hostName,
-        title: params.title,
-        totalRounds: params.totalRounds,
-        cifrasSeconds: params.cifrasSeconds,
-        letrasSeconds: params.letrasSeconds,
-        avatarColor: params.avatarColor,
-      }),
-    },
-  );
-  return res.roomPin;
+  try {
+    const res = await mpFetch<{ roomPin: string } & RoomSnapshotPayload>(
+      '/api/multiplayer/rooms',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          hostName: params.hostName,
+          title: params.title,
+          totalRounds: params.totalRounds,
+          cifrasSeconds: params.cifrasSeconds,
+          letrasSeconds: params.letrasSeconds,
+          avatarColor: params.avatarColor,
+        }),
+      },
+    );
+    return res.roomPin;
+  } catch {
+    // 405 Method Not Allowed / Static deploy fallback
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const room: MultiplayerRoom = {
+      roomPin: pin,
+      hostUid: params.hostUid,
+      hostName: params.hostName,
+      title: params.title || `Plató de ${params.hostName}`,
+      status: 'lobby',
+      totalRounds: params.totalRounds,
+      roundIndex: 0,
+      roundPhase: 'cifras',
+      cifrasSeconds: params.cifrasSeconds,
+      letrasSeconds: params.letrasSeconds,
+      roundStartedAtMs: 0,
+      roundEndsAtMs: 0,
+      target: 0,
+      numbers: [],
+      letters: [],
+      bestPossible: '',
+    };
+    const player: RoomPlayer = {
+      uid: params.hostUid,
+      roomPin: pin,
+      hostUid: params.hostUid,
+      displayName: params.hostName,
+      avatarColor: params.avatarColor,
+      score: 0,
+      lastRoundPoints: 0,
+      lastRoundAnswer: '',
+      lastRoundDetail: '',
+      lastSubmittedRound: -1,
+      streak: 0,
+    };
+    saveLocalRoomData(pin, { room, players: [player], submissions: {} });
+    return pin;
+  }
 }
 
 export async function joinMultiplayerRoom(params: {
@@ -240,26 +366,78 @@ export async function joinMultiplayerRoom(params: {
   if (!/^[0-9]{6}$/.test(pin)) {
     throw new Error('El PIN de sala debe tener 6 dígitos.');
   }
-  const snap = await mpFetch<RoomSnapshotPayload>(
-    `/api/multiplayer/rooms/${pin}/join`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
+  try {
+    const snap = await mpFetch<RoomSnapshotPayload>(
+      `/api/multiplayer/rooms/${pin}/join`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          displayName: params.displayName,
+          avatarColor: params.avatarColor,
+        }),
+      },
+    );
+    return snap.room;
+  } catch {
+    // Local / static fallback
+    let localData = getLocalRoomData(pin);
+    if (!localData) {
+      const room: MultiplayerRoom = {
+        roomPin: pin,
+        hostUid: params.uid,
+        hostName: params.displayName,
+        title: `Sala ${pin}`,
+        status: 'lobby',
+        totalRounds: 6,
+        roundIndex: 0,
+        roundPhase: 'cifras',
+        cifrasSeconds: 40,
+        letrasSeconds: 30,
+        roundStartedAtMs: 0,
+        roundEndsAtMs: 0,
+        target: 0,
+        numbers: [],
+        letters: [],
+        bestPossible: '',
+      };
+      localData = { room, players: [], submissions: {} };
+    }
+    const exists = localData.players.find((p) => p.uid === params.uid);
+    if (!exists) {
+      localData.players.push({
+        uid: params.uid,
+        roomPin: pin,
+        hostUid: localData.room.hostUid,
         displayName: params.displayName,
         avatarColor: params.avatarColor,
-      }),
-    },
-  );
-  return snap.room;
+        score: 0,
+        lastRoundPoints: 0,
+        lastRoundAnswer: '',
+        lastRoundDetail: '',
+        lastSubmittedRound: -1,
+        streak: 0,
+      });
+      saveLocalRoomData(pin, localData);
+    }
+    return localData.room;
+  }
 }
 
 export async function leaveMultiplayerRoom(
   roomPin: string,
-  _uid: string,
+  uid: string,
 ): Promise<void> {
   const pin = roomPin.replace(/\D/g, '').slice(0, 6);
   if (!pin) return;
-  await mpFetch(`/api/multiplayer/rooms/${pin}/leave`, { method: 'DELETE' });
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${pin}/leave`, { method: 'DELETE' });
+  } catch {
+    const local = getLocalRoomData(pin);
+    if (local) {
+      local.players = local.players.filter((p) => p.uid !== uid);
+      saveLocalRoomData(pin, local);
+    }
+  }
 }
 
 export async function startNextRoomRound(
@@ -280,15 +458,32 @@ export async function startNextRoomRound(
     letters = dictionaryEngine.generateLetrasRack(4);
   }
 
-  await mpFetch(`/api/multiplayer/rooms/${room.roomPin}/start-round`, {
-    method: 'POST',
-    body: JSON.stringify({
-      roundIndex: nextRoundIndex,
-      target,
-      numbers,
-      letters,
-    }),
-  });
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${room.roomPin}/start-round`, {
+      method: 'POST',
+      body: JSON.stringify({
+        roundIndex: nextRoundIndex,
+        target,
+        numbers,
+        letters,
+      }),
+    });
+  } catch {
+    const local = getLocalRoomData(room.roomPin);
+    if (local) {
+      const now = Date.now();
+      const dur = (phase === 'cifras' ? local.room.cifrasSeconds : local.room.letrasSeconds) * 1000;
+      local.room.status = 'playing';
+      local.room.roundIndex = nextRoundIndex;
+      local.room.roundPhase = phase;
+      local.room.target = target;
+      local.room.numbers = numbers;
+      local.room.letters = letters;
+      local.room.roundStartedAtMs = now;
+      local.room.roundEndsAtMs = now + dur;
+      saveLocalRoomData(room.roomPin, local);
+    }
+  }
 }
 
 export async function submitPlayerAnswer(params: {
@@ -300,18 +495,38 @@ export async function submitPlayerAnswer(params: {
   detail: string;
   elapsedMs: number;
 }): Promise<void> {
-  await mpFetch(`/api/multiplayer/rooms/${params.room.roomPin}/submit`, {
-    method: 'POST',
-    body: JSON.stringify({
-      roundIndex: params.room.roundIndex,
-      phase: params.room.roundPhase,
-      answer: params.answer,
-      numericValue: params.numericValue,
-      points: params.points,
-      detail: params.detail,
-      elapsedMs: params.elapsedMs,
-    }),
-  });
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${params.room.roomPin}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        roundIndex: params.room.roundIndex,
+        phase: params.room.roundPhase,
+        answer: params.answer,
+        numericValue: params.numericValue,
+        points: params.points,
+        detail: params.detail,
+        elapsedMs: params.elapsedMs,
+      }),
+    });
+  } catch {
+    const local = getLocalRoomData(params.room.roomPin);
+    if (local) {
+      const subKey = `${params.room.roundIndex}_${params.uid}`;
+      local.submissions[subKey] = {
+        uid: params.uid,
+        roomPin: params.room.roomPin,
+        hostUid: params.room.hostUid,
+        roundIndex: params.room.roundIndex,
+        phase: params.room.roundPhase,
+        answer: params.answer,
+        numericValue: params.numericValue,
+        points: params.points,
+        detail: params.detail,
+        elapsedMs: params.elapsedMs,
+      };
+      saveLocalRoomData(params.room.roomPin, local);
+    }
+  }
 }
 
 export async function finalizeRoomRound(
@@ -343,19 +558,46 @@ export async function finalizeRoomRound(
     }
   }
 
-  await mpFetch(`/api/multiplayer/rooms/${room.roomPin}/finalize`, {
-    method: 'POST',
-    body: JSON.stringify({
-      bestPossible,
-      speedBonusEnabled,
-    }),
-  });
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${room.roomPin}/finalize`, {
+      method: 'POST',
+      body: JSON.stringify({
+        bestPossible,
+        speedBonusEnabled,
+      }),
+    });
+  } catch {
+    const local = getLocalRoomData(room.roomPin);
+    if (local) {
+      local.room.status = 'round_results';
+      local.room.bestPossible = bestPossible;
+      for (const p of local.players) {
+        const sub = local.submissions[`${local.room.roundIndex}_${p.uid}`];
+        const earned = sub ? sub.points : 0;
+        p.score += earned;
+        p.lastRoundPoints = earned;
+        p.lastRoundAnswer = sub ? sub.answer : 'Sin respuesta';
+        p.lastRoundDetail = sub ? sub.detail : 'Tiempo agotado';
+        p.lastSubmittedRound = local.room.roundIndex;
+        p.streak = earned > 0 ? p.streak + 1 : 0;
+      }
+      saveLocalRoomData(room.roomPin, local);
+    }
+  }
 }
 
 export async function finishMultiplayerMatch(roomPin: string): Promise<void> {
-  await mpFetch(`/api/multiplayer/rooms/${roomPin}/finish`, {
-    method: 'POST',
-  });
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/finish`, {
+      method: 'POST',
+    });
+  } catch {
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      local.room.status = 'finished';
+      saveLocalRoomData(roomPin, local);
+    }
+  }
 }
 
 export function subscribeToRoom(

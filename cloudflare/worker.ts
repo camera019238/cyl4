@@ -415,6 +415,152 @@ export default {
       );
     }
 
+    if (url.pathname === '/api/multiplayer/rooms' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const hostName =
+          typeof body.hostName === 'string' && body.hostName.trim()
+            ? body.hostName.trim()
+            : 'Anfitrión';
+        const title =
+          typeof body.title === 'string' && body.title.trim()
+            ? body.title.trim()
+            : `Plató de ${hostName}`;
+        const pin = String(Math.floor(100000 + Math.random() * 900000));
+        const uid = `usr_cf_${crypto.randomUUID().slice(0, 8)}`;
+        const room = {
+          roomPin: pin,
+          hostUid: uid,
+          hostName,
+          title,
+          status: 'lobby',
+          totalRounds: typeof body.totalRounds === 'number' ? body.totalRounds : 6,
+          roundIndex: 0,
+          roundPhase: 'cifras',
+          cifrasSeconds: typeof body.cifrasSeconds === 'number' ? body.cifrasSeconds : 40,
+          letrasSeconds: typeof body.letrasSeconds === 'number' ? body.letrasSeconds : 30,
+          roundStartedAtMs: 0,
+          roundEndsAtMs: 0,
+          target: 0,
+          numbers: [],
+          letters: [],
+          bestPossible: '',
+        };
+        const player = {
+          uid,
+          roomPin: pin,
+          hostUid: uid,
+          displayName: hostName,
+          avatarColor: (body.avatarColor as any) || 'cyan',
+          score: 0,
+          lastRoundPoints: 0,
+          lastRoundAnswer: '',
+          lastRoundDetail: '',
+          lastSubmittedRound: -1,
+          streak: 0,
+        };
+        return Response.json(
+          {
+            ok: true,
+            roomPin: pin,
+            room,
+            players: [player],
+            mySubmission: null,
+            hostSubmissions: [],
+          },
+          { status: 201, headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch {
+        return Response.json({ error: 'Error al crear sala.' }, { status: 500 });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/multiplayer/rooms/')) {
+      const match = url.pathname.match(/^\/api\/multiplayer\/rooms\/([0-9]{6})(\/.*)?$/);
+      if (match) {
+        const pin = match[1];
+        const sub = match[2] || '';
+        const uid = 'usr_guest';
+        if (sub === '/join' && request.method === 'POST') {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          return Response.json({
+            room: {
+              roomPin: pin,
+              hostUid: 'host',
+              hostName: 'Anfitrión',
+              title: `Sala ${pin}`,
+              status: 'lobby',
+              totalRounds: 6,
+              roundIndex: 0,
+              roundPhase: 'cifras',
+              cifrasSeconds: 40,
+              letrasSeconds: 30,
+              roundStartedAtMs: 0,
+              roundEndsAtMs: 0,
+              target: 0,
+              numbers: [],
+              letters: [],
+              bestPossible: '',
+            },
+            players: [
+              {
+                uid,
+                roomPin: pin,
+                hostUid: 'host',
+                displayName:
+                  typeof body.displayName === 'string'
+                    ? body.displayName
+                    : 'Concursante',
+                avatarColor: 'amber',
+                score: 0,
+                lastRoundPoints: 0,
+                lastRoundAnswer: '',
+                lastRoundDetail: '',
+                lastSubmittedRound: -1,
+                streak: 0,
+              },
+            ],
+            mySubmission: null,
+            hostSubmissions: [],
+          });
+        }
+        if (sub === '/state' || sub === '') {
+          return Response.json({
+            room: {
+              roomPin: pin,
+              hostUid: 'host',
+              hostName: 'Anfitrión',
+              title: `Sala ${pin}`,
+              status: 'lobby',
+              totalRounds: 6,
+              roundIndex: 0,
+              roundPhase: 'cifras',
+              cifrasSeconds: 40,
+              letrasSeconds: 30,
+              roundStartedAtMs: 0,
+              roundEndsAtMs: 0,
+              target: 0,
+              numbers: [],
+              letters: [],
+              bestPossible: '',
+            },
+            players: [],
+            mySubmission: null,
+            hostSubmissions: [],
+          });
+        }
+        if (sub === '/stream') {
+          return new Response('event: state\ndata: {}\n\n', {
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache',
+            },
+          });
+        }
+        return Response.json({ ok: true });
+      }
+    }
+
     if (url.pathname === '/api/verify-word' && request.method === 'POST') {
       try {
         const body = (await request.json().catch(() => ({}))) as {

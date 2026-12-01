@@ -1027,6 +1027,82 @@ export async function onRequestPost(context: {
 }
 `;
 
+  const pagesMultiplayerCatchallFn = `const edgeRooms: Record<string, any> = {};
+export async function onRequest(context: { request: Request }): Promise<Response> {
+  const { request } = context;
+  const url = new URL(request.url);
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' } });
+  }
+  const auth = request.headers.get('Authorization') || '';
+  const callerUid = 'usr_' + (auth ? auth.slice(0, 12) : Date.now().toString(36));
+  if (method === 'POST' && url.pathname === '/api/multiplayer/rooms') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const room = { roomPin: pin, hostUid: callerUid, hostName: body.hostName || 'Anfitrión', title: body.title || 'Plató', status: 'lobby', totalRounds: body.totalRounds || 6, roundIndex: 0, roundPhase: 'cifras', cifrasSeconds: body.cifrasSeconds || 40, letrasSeconds: body.letrasSeconds || 30, roundStartedAtMs: 0, roundEndsAtMs: 0, target: 0, numbers: [], letters: [], bestPossible: '' };
+    const player = { uid: callerUid, roomPin: pin, hostUid: callerUid, displayName: body.hostName || 'Anfitrión', avatarColor: body.avatarColor || 'cyan', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0 };
+    edgeRooms[pin] = { room, players: { [callerUid]: player }, submissions: {} };
+    return Response.json({ ok: true, roomPin: pin, room, players: [player], mySubmission: null, hostSubmissions: [] }, { status: 201 });
+  }
+  const match = url.pathname.match(/^\\/api\\/multiplayer\\/rooms\\/([0-9]{6})(\\/.*)?$/);
+  if (!match) return Response.json({ error: 'Ruta no encontrada' }, { status: 404 });
+  const pin = match[1];
+  const sub = match[2] || '';
+  let stored = edgeRooms[pin];
+  if (!stored) {
+    const room = { roomPin: pin, hostUid: callerUid, hostName: 'Anfitrión', title: 'Sala ' + pin, status: 'lobby', totalRounds: 6, roundIndex: 0, roundPhase: 'cifras', cifrasSeconds: 40, letrasSeconds: 30, roundStartedAtMs: 0, roundEndsAtMs: 0, target: 0, numbers: [], letters: [], bestPossible: '' };
+    stored = { room, players: {}, submissions: {} };
+    edgeRooms[pin] = stored;
+  }
+  if (method === 'POST' && sub === '/join') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const p = { uid: callerUid, roomPin: pin, hostUid: stored.room.hostUid, displayName: body.displayName || 'Concursante', avatarColor: body.avatarColor || 'amber', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0 };
+    stored.players[callerUid] = p;
+    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+  }
+  if (method === 'GET' && (sub === '/state' || sub === '')) {
+    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: stored.submissions[stored.room.roundIndex + '_' + callerUid] || null, hostSubmissions: [] });
+  }
+  if (method === 'GET' && sub === '/stream') {
+    return new Response('event: state\\ndata: ' + JSON.stringify({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] }) + '\\n\\n', { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' } });
+  }
+  if (method === 'POST' && sub === '/start-round') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    stored.room.status = 'playing';
+    stored.room.roundIndex = body.roundIndex || 0;
+    stored.room.roundPhase = (body.roundIndex || 0) % 2 === 0 ? 'cifras' : 'letras';
+    stored.room.target = body.target || 500;
+    stored.room.numbers = body.numbers || [];
+    stored.room.letters = body.letters || [];
+    stored.room.roundStartedAtMs = Date.now();
+    stored.room.roundEndsAtMs = Date.now() + 40000;
+    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+  }
+  if (method === 'POST' && sub === '/submit') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const s = { uid: callerUid, roomPin: pin, hostUid: stored.room.hostUid, roundIndex: stored.room.roundIndex, phase: stored.room.roundPhase, answer: body.answer || '', numericValue: body.numericValue || 0, points: body.points || 0, detail: body.detail || '', elapsedMs: body.elapsedMs || 0 };
+    stored.submissions[stored.room.roundIndex + '_' + callerUid] = s;
+    return Response.json({ ok: true, submission: s });
+  }
+  if (method === 'POST' && sub === '/finalize') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    stored.room.status = 'round_results';
+    stored.room.bestPossible = body.bestPossible || '';
+    for (const p of Object.values(stored.players) as any[]) {
+      const s = stored.submissions[stored.room.roundIndex + '_' + p.uid];
+      if (s) { p.score += s.points; p.lastRoundPoints = s.points; p.lastRoundAnswer = s.answer; p.lastRoundDetail = s.detail; }
+    }
+    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+  }
+  if (method === 'POST' && sub === '/finish') {
+    stored.room.status = 'finished';
+    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+  }
+  return Response.json({ ok: true });
+}
+`;
+
   entries.push({ name: 'index.html', data: encoder.encode(indexHtml) });
   entries.push({
     name: 'manifest.webmanifest',
@@ -1061,6 +1137,10 @@ export async function onRequestPost(context: {
   entries.push({
     name: 'functions/api/auth/profile.ts',
     data: encoder.encode(pagesAuthProfileFn),
+  });
+  entries.push({
+    name: 'functions/api/multiplayer/[[catchall]].ts',
+    data: encoder.encode(pagesMultiplayerCatchallFn),
   });
   entries.push({ name: 'assets/app.js', data: jsBytes });
   entries.push({ name: 'assets/app.css', data: cssBytes });

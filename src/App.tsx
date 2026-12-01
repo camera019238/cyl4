@@ -596,14 +596,14 @@ export default function App() {
                 >
                   {pwaBannerDismissed && <PWAInstallButton compact />}
                   <motion.a
-                    href="https://cyl4.pages.dev"
+                    href="https://test-cyl-3.pages.dev"
                     target="_top"
                     rel="noopener noreferrer"
                     onClick={() => soundEngine.play('tick')}
                     whileHover={{ scale: 1.04 }}
                     whileTap={{ scale: 0.94 }}
                     className="inline-flex items-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border border-cyan-400/65 text-cyan-200 text-xs font-extrabold whitespace-nowrap shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-colors cursor-pointer"
-                    title="Abrir edición en solitario (cyl4.pages.dev)"
+                    title="Abrir edición en solitario (test-cyl-3.pages.dev)"
                   >
                     <Globe className="w-4 h-4 text-cyan-300 shrink-0" />
                     <span>Solitario</span>
