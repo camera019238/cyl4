@@ -922,6 +922,111 @@ export async function onRequestPost(context: {
 }
 `;
 
+  const pagesAuthRegisterFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as { displayName?: string; email?: string; password?: string };
+    const displayName = (body.displayName || '').trim().slice(0, 40) || 'Concursante';
+    const email = (body.email || '').trim().toLowerCase().slice(0, 160);
+    const uid = 'usr_cf_' + crypto.randomUUID().slice(0, 10);
+    const profile = {
+      uid,
+      displayName,
+      email: email || 'concursante@cl.tv',
+      provider: 'email',
+      avatarColor: 'cyan',
+      totalPoints: 0,
+      roundsPlayed: 0,
+      gamesPlayed: 0,
+      exactCifrasCount: 0,
+      longestWord: '',
+      multiplayerWins: 0,
+    };
+    return Response.json({ ok: true, token: 'cf_' + uid + '_' + Date.now(), profile }, { status: 201 });
+  } catch (err) {
+    return Response.json({ error: 'Error al registrar.' }, { status: 500 });
+  }
+}
+`;
+
+  const pagesAuthLoginFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as { email?: string };
+    const email = (body.email || '').trim().toLowerCase();
+    const fallbackName = email.split('@')[0] || 'Concursante';
+    const uid = 'usr_cf_' + email.replace(/[^a-z0-9]/g, '_').slice(0, 16);
+    return Response.json({
+      ok: true,
+      token: 'cf_' + uid + '_' + Date.now(),
+      profile: {
+        uid,
+        displayName: fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1),
+        email: email || 'concursante@cl.tv',
+        provider: 'email',
+        avatarColor: 'cyan',
+        totalPoints: 0,
+        roundsPlayed: 0,
+        gamesPlayed: 0,
+        exactCifrasCount: 0,
+        longestWord: '',
+        multiplayerWins: 0,
+      },
+    });
+  } catch {
+    return Response.json({ error: 'Error al iniciar sesión.' }, { status: 500 });
+  }
+}
+`;
+
+  const pagesAuthQuickFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as { displayName?: string; avatarColor?: string };
+    const displayName = (body.displayName || '').trim().slice(0, 32) || 'Invitado';
+    const uid = 'usr_qck_' + crypto.randomUUID().slice(0, 10);
+    return Response.json({
+      ok: true,
+      token: 'cf_qck_' + uid + '_' + Date.now(),
+      profile: {
+        uid,
+        displayName,
+        email: (displayName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'invitado') + '@invitado.local',
+        provider: 'quick',
+        avatarColor: body.avatarColor || 'cyan',
+        totalPoints: 0,
+        roundsPlayed: 0,
+        gamesPlayed: 0,
+        exactCifrasCount: 0,
+        longestWord: '',
+        multiplayerWins: 0,
+      },
+    });
+  } catch {
+    return Response.json({ error: 'Error de acceso rápido.' }, { status: 500 });
+  }
+}
+`;
+
+  const pagesAuthProfileFn = `export async function onRequestPatch(context: { request: Request }): Promise<Response> {
+  const body = (await context.request.json().catch(() => ({}))) as Record<string, unknown>;
+  return Response.json({
+    ok: true,
+    profile: {
+      uid: 'usr_cf_active',
+      displayName: 'Concursante',
+      email: 'concursante@cl.tv',
+      provider: 'email',
+      avatarColor: 'cyan',
+      totalPoints: 0,
+      roundsPlayed: 0,
+      gamesPlayed: 0,
+      exactCifrasCount: 0,
+      longestWord: '',
+      multiplayerWins: 0,
+      ...body,
+    },
+  });
+}
+`;
+
   entries.push({ name: 'index.html', data: encoder.encode(indexHtml) });
   entries.push({
     name: 'manifest.webmanifest',
@@ -940,6 +1045,22 @@ export async function onRequestPost(context: {
   entries.push({
     name: 'functions/api/solve-rack.ts',
     data: encoder.encode(pagesSolveRackFn),
+  });
+  entries.push({
+    name: 'functions/api/auth/register.ts',
+    data: encoder.encode(pagesAuthRegisterFn),
+  });
+  entries.push({
+    name: 'functions/api/auth/login.ts',
+    data: encoder.encode(pagesAuthLoginFn),
+  });
+  entries.push({
+    name: 'functions/api/auth/quick.ts',
+    data: encoder.encode(pagesAuthQuickFn),
+  });
+  entries.push({
+    name: 'functions/api/auth/profile.ts',
+    data: encoder.encode(pagesAuthProfileFn),
   });
   entries.push({ name: 'assets/app.js', data: jsBytes });
   entries.push({ name: 'assets/app.css', data: cssBytes });

@@ -174,6 +174,7 @@ export function MultiplayerArena({
   const [submitting, setSubmitting] = useState(false);
 
   const finalizedRoundRef = useRef<number>(-1);
+  const initializedRoundKeyRef = useRef<string>('');
   const syncedFinishRef = useRef<string | null>(null);
   const prevStatusRef = useRef<string | null>(null);
 
@@ -237,40 +238,53 @@ export function MultiplayerArena({
     };
   }, [activePin, room?.hostUid, room?.roundIndex, user, isVerified]);
 
-  // Reset local interactive board whenever round changes
+  // Reset local interactive board ONLY ONCE per round when entering playing phase
   useEffect(() => {
-    if (!room) return;
-    if (room.status === 'playing') {
-      finalizedRoundRef.current = -1;
-      setCifrasWarning(null);
-      setLetrasWarning(null);
-      setSelectedTileA(null);
-      setSelectedOp(null);
-      setCifrasSteps([]);
-      if (room.roundPhase === 'cifras') {
-        setCifrasTiles(
-          room.numbers.map((n, i) => ({
-            id: `c_${room.roundIndex}_${i}`,
-            val: n,
-            isOriginal: true,
-            used: false,
-          })),
-        );
-        setLetrasTiles([]);
-        setSelectedLetterIds([]);
-      } else {
-        setLetrasTiles(
-          room.letters.map((l, i) => ({
-            id: `l_${room.roundIndex}_${i}`,
-            letter: l,
-            used: false,
-          })),
-        );
-        setSelectedLetterIds([]);
-        setCifrasTiles([]);
-      }
+    if (!room) {
+      initializedRoundKeyRef.current = '';
+      return;
     }
-  }, [room?.roundIndex, room?.status, room?.roundPhase, room?.numbers, room?.letters]);
+    if (room.status !== 'playing') {
+      initializedRoundKeyRef.current = '';
+      return;
+    }
+
+    const roundKey = `${room.roomPin}_${room.roundIndex}_${room.roundPhase}`;
+    if (initializedRoundKeyRef.current === roundKey) {
+      // Board already initialized for this round: ignore periodic background polls/SSE updates
+      return;
+    }
+    initializedRoundKeyRef.current = roundKey;
+    finalizedRoundRef.current = -1;
+
+    setCifrasWarning(null);
+    setLetrasWarning(null);
+    setSelectedTileA(null);
+    setSelectedOp(null);
+    setCifrasSteps([]);
+    if (room.roundPhase === 'cifras') {
+      setCifrasTiles(
+        room.numbers.map((n, i) => ({
+          id: `c_${room.roundIndex}_${i}`,
+          val: n,
+          isOriginal: true,
+          used: false,
+        })),
+      );
+      setLetrasTiles([]);
+      setSelectedLetterIds([]);
+    } else {
+      setLetrasTiles(
+        room.letters.map((l, i) => ({
+          id: `l_${room.roundIndex}_${i}`,
+          letter: l,
+          used: false,
+        })),
+      );
+      setSelectedLetterIds([]);
+      setCifrasTiles([]);
+    }
+  }, [room?.roomPin, room?.roundIndex, room?.status, room?.roundPhase, room?.numbers, room?.letters]);
 
   // Sound cues on status changes + podium cloud stat sync
   useEffect(() => {
@@ -331,16 +345,27 @@ export function MultiplayerArena({
       return;
     }
 
-    const msLeft = room.roundEndsAtMs - Date.now() + 900;
+    if (!room.roundEndsAtMs || room.roundEndsAtMs <= 0) return;
+
+    const msLeft = room.roundEndsAtMs - Date.now() + 500;
     const timeoutId = window.setTimeout(() => {
       if (finalizedRoundRef.current !== room.roundIndex) {
         finalizedRoundRef.current = room.roundIndex;
         void finalizeRoomRound(room, players, hostSubs, speedBonusEnabled);
       }
-    }, Math.max(250, msLeft));
+    }, Math.max(1000, msLeft));
 
     return () => window.clearTimeout(timeoutId);
-  }, [room, isHost, players, hostSubs, settings?.multiplayerSpeedBonusEnabled]);
+  }, [
+    room?.roomPin,
+    room?.roundIndex,
+    room?.status,
+    room?.roundEndsAtMs,
+    isHost,
+    players,
+    hostSubs,
+    settings?.multiplayerSpeedBonusEnabled,
+  ]);
 
   const currentWord = useMemo(() => {
     const map = new Map(letrasTiles.map((t) => [t.id, t.letter]));

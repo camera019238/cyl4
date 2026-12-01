@@ -273,6 +273,148 @@ export default {
       );
     }
 
+    if (url.pathname === '/api/auth/register' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          displayName?: unknown;
+          email?: unknown;
+          password?: unknown;
+        };
+        const displayName =
+          typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 40) : '';
+        const email =
+          typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (displayName.length < 2) {
+          return Response.json({ error: 'Escribe un nombre de al menos 2 caracteres.' }, { status: 400 });
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return Response.json({ error: 'Introduce un correo electrónico válido.' }, { status: 400 });
+        }
+        if (password.length < 6) {
+          return Response.json({ error: 'La contraseña debe tener al menos 6 caracteres.' }, { status: 400 });
+        }
+        const uid = `usr_cf_${crypto.randomUUID().slice(0, 10)}`;
+        const profile = {
+          uid,
+          displayName,
+          email,
+          provider: 'email' as const,
+          avatarColor: 'cyan' as const,
+          totalPoints: 0,
+          roundsPlayed: 0,
+          gamesPlayed: 0,
+          exactCifrasCount: 0,
+          longestWord: '',
+          multiplayerWins: 0,
+        };
+        return Response.json(
+          { ok: true, token: `cf_token_${uid}_${Date.now()}`, profile },
+          { status: 201, headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : 'Error interno.' },
+          { status: 500 },
+        );
+      }
+    }
+
+    if (url.pathname === '/api/auth/login' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: unknown;
+          password?: unknown;
+        };
+        const email =
+          typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+        const fallbackName = email.split('@')[0] || 'Concursante';
+        const uid = `usr_cf_${email.replace(/[^a-z0-9]/g, '_').slice(0, 16)}`;
+        return Response.json(
+          {
+            ok: true,
+            token: `cf_token_${uid}_${Date.now()}`,
+            profile: {
+              uid,
+              displayName: fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1),
+              email,
+              provider: 'email' as const,
+              avatarColor: 'cyan' as const,
+              totalPoints: 0,
+              roundsPlayed: 0,
+              gamesPlayed: 0,
+              exactCifrasCount: 0,
+              longestWord: '',
+              multiplayerWins: 0,
+            },
+          },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch {
+        return Response.json({ error: 'Error al iniciar sesión.' }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === '/api/auth/quick' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          displayName?: unknown;
+          avatarColor?: unknown;
+        };
+        const displayName =
+          typeof body.displayName === 'string' && body.displayName.trim()
+            ? body.displayName.trim().slice(0, 32)
+            : 'Invitado';
+        const uid = `usr_qck_${crypto.randomUUID().slice(0, 10)}`;
+        return Response.json(
+          {
+            ok: true,
+            token: `cf_qck_${uid}_${Date.now()}`,
+            profile: {
+              uid,
+              displayName,
+              email: `${displayName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'invitado'}@invitado.local`,
+              provider: 'quick' as const,
+              avatarColor: (typeof body.avatarColor === 'string' ? body.avatarColor : 'cyan') as any,
+              totalPoints: 0,
+              roundsPlayed: 0,
+              gamesPlayed: 0,
+              exactCifrasCount: 0,
+              longestWord: '',
+              multiplayerWins: 0,
+            },
+          },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch {
+        return Response.json({ error: 'Error de acceso rápido.' }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === '/api/auth/profile' && request.method === 'PATCH') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      return Response.json(
+        {
+          ok: true,
+          profile: {
+            uid: 'usr_cf_active',
+            displayName: 'Concursante',
+            email: 'concursante@cl.tv',
+            provider: 'email',
+            avatarColor: 'cyan',
+            totalPoints: 0,
+            roundsPlayed: 0,
+            gamesPlayed: 0,
+            exactCifrasCount: 0,
+            longestWord: '',
+            multiplayerWins: 0,
+            ...body,
+          },
+        },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     if (url.pathname === '/api/verify-word' && request.method === 'POST') {
       try {
         const body = (await request.json().catch(() => ({}))) as {
