@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  *,
+  *::before,
+  *::after {
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    -moz-user-select: none !important;
+    -ms-user-select: none !important;
+    -webkit-touch-callout: none !important;
+  }
+
+  input,
+  textarea {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    -moz-user-select: text !important;
+    -ms-user-select: text !important;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    color: #f1f5f9;
+    background-color: #070d19;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.studio-backdrop {
+  background-image:
+    radial-gradient(80% 50% at 50% -10%, #0e749038, #0000 65%),
+    radial-gradient(60% 40% at 50% 110%, #b453091a, #0000 60%);
+}
+
+.studio-theme-galaxia_oro {
+  background-color: #0b0917;
+  background-image:
+    radial-gradient(80% 50% at 50% -10%, rgba(217, 119, 6, 0.28), #0000 65%),
+    radial-gradient(65% 45% at 85% 105%, rgba(168, 85, 247, 0.16), #0000 60%);
+}
+
+.studio-theme-esmeralda {
+  background-color: #061314;
+  background-image:
+    radial-gradient(80% 50% at 50% -10%, rgba(16, 185, 129, 0.24), #0000 65%),
+    radial-gradient(60% 40% at 20% 105%, rgba(6, 182, 212, 0.14), #0000 60%);
+}
+
+.studio-theme-carmesi {
+  background-color: #140812;
+  background-image:
+    radial-gradient(80% 50% at 50% -10%, rgba(244, 63, 94, 0.24), #0000 65%),
+    radial-gradient(60% 40% at 50% 110%, rgba(245, 158, 11, 0.15), #0000 60%);
+}
+
+.game-tile {
+  background: linear-gradient(#1e3a6e 0%, #102347 100%);
+  border: 1.5px solid #38bdf873;
+  box-shadow: 0 4px #09142b, 0 8px 16px #02061773;
+}
+
+.game-tile:hover:not(:disabled) {
+  background: linear-gradient(#254b8f 0%, #152d5c 100%);
+  border-color: #7dd3fcd9;
+  transform: translateY(-2px);
+}
+
+.game-tile:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 2px #09142b, 0 4px 8px #02061766;
+}
+
+.game-tile-selected {
+  background: linear-gradient(#d97706 0%, #92400e 100%);
+  border: 1.5px solid #fde047;
+  box-shadow: 0 4px #451a03, 0 0 18px #f59e0b59;
+}
+
+.game-tile-result {
+  background: linear-gradient(#0e7490 0%, #164e63 100%);
+  border: 1.5px solid #22d3eebf;
+  box-shadow: 0 4px #083344, 0 8px 16px #06b6d433;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.studio-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(34, 211, 238, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(251, 191, 36, 0.05) 1px, transparent 1px);
+  background-size: 46px 46px;
+}
+
+.broadcast-card {
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 18px 44px -18px rgba(2, 6, 23, 0.85);
+}
+
+.high-contrast-tiles .game-tile {
+  background: #020617;
+  border: 2px solid #facc15;
+  color: #ffffff;
+  box-shadow: 0 4px #000000, 0 0 14px rgba(250, 204, 21, 0.28);
+}
+
+.high-contrast-tiles .game-tile-selected {
+  background: #fde047;
+  color: #020617;
+  border: 2px solid #ffffff;
+}
+
+.font-scale-large {
+  font-size: 106%;
+}
+
+.font-scale-xl {
+  font-size: 112%;
+}
+
+.blur-mode-none [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.blur-mode-soft [class*="backdrop-blur"] {
+  backdrop-filter: blur(4px) !important;
+  -webkit-backdrop-filter: blur(4px) !important;
+}
+

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Cifras y Letras TV</title>
+    <meta name="description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
+    <meta property="og:title" content="Cifras y Letras TV" />
+    <meta property="og:description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#070D19" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="CifrasLetras" />
+    <link rel="icon" href="/icon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      html, body, *, *::before, *::after {
+        user-select: none !important;
+        -webkit-user-select: none !important;
+        -moz-user-select: none !important;
+        -ms-user-select: none !important;
+        -webkit-touch-callout: none !important;
+      }
+    </style>
+  </head>
+  <body class="bg-[#070D19] text-slate-100 antialiased select-none">
+    <div id="root">
+      <div
+        id="app-boot-fallback"
+        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:#070D19;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif"
+      >
+        <div style="font-weight:800;font-size:20px;letter-spacing:-0.02em;color:#ffffff">
+          Cifras y Letras TV
+        </div>
+        <div id="app-boot-status" style="font-size:13px;color:#94a3b8;max-width:420px;line-height:1.5">
+          Cargando plató…
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        document.addEventListener('selectstart', function (e) {
+          e.preventDefault();
+        });
+
+        if (window.location.pathname === '/index.html') {
+          try {
+            window.history.replaceState(null, '', '/' + window.location.search + window.location.hash);
+          } catch (e) {}
+        }
+
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__deferredPwaPrompt = e;
+        });
+
+        window.addEventListener('appinstalled', function () {
+          window.__deferredPwaPrompt = null;
+        });
+
+        window.setTimeout(function () {
+          if (window.__APP_MOUNTED__) return;
+
+          var recoverKey = 'cyl_boot_recover';
+          var alreadyTried = false;
+          try {
+            alreadyTried = window.sessionStorage.getItem(recoverKey) === '1';
+          } catch (e) {}
+
+          if (!alreadyTried && 'serviceWorker' in navigator) {
+            try {
+              window.sessionStorage.setItem(recoverKey, '1');
+            } catch (e) {}
+            navigator.serviceWorker
+              .getRegistrations()
+              .then(function (regs) {
+                return Promise.all(
+                  regs.map(function (reg) {
+                    return reg.unregister();
+                  })
+                );
+              })
+              .then(function () {
+                if ('caches' in window) {
+                  return caches.keys().then(function (keys) {
+                    return Promise.all(
+                      keys.map(function (k) {
+                        return caches.delete(k);
+                      })
+                    );
+                  });
+                }
+              })
+              .finally(function () {
+                window.location.reload();
+              });
+            return;
+          }
+
+          var statusEl = document.getElementById('app-boot-status');
+          if (statusEl) {
+            statusEl.innerHTML =
+              'No se pudo iniciar la aplicación desde esta ruta. Si estás desplegando en Cloudflare Pages, configura <strong>Build command: npm run build</strong> y <strong>Build output directory: dist</strong>.';
+          }
+        }, 3800);
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

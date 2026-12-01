@@ -1,0 +1,6 @@
+{
+  "name": "Cifras y Letras TV",
+  "description": "Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

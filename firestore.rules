@@ -1,0 +1,333 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPin(pin) {
+      return pin is string && pin.size() == 6 && pin.matches('^[0-9]{6}$');
+    }
+
+    function isValidColor(c) {
+      return c in ['cyan', 'amber', 'emerald', 'rose', 'violet'];
+    }
+
+    // Entity Validation Blueprints
+    function isValidUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'avatarColor',
+          'totalPoints', 'roundsPlayed', 'gamesPlayed',
+          'exactCifrasCount', 'longestWord', 'multiplayerWins',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'avatarColor',
+          'totalPoints', 'roundsPlayed', 'gamesPlayed',
+          'exactCifrasCount', 'longestWord', 'multiplayerWins',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && isValidColor(data.avatarColor)
+        && data.totalPoints is int && data.totalPoints >= 0
+        && data.roundsPlayed is int && data.roundsPlayed >= 0
+        && data.gamesPlayed is int && data.gamesPlayed >= 0
+        && data.exactCifrasCount is int && data.exactCifrasCount >= 0
+        && data.longestWord is string && data.longestWord.size() <= 24
+        && data.multiplayerWins is int && data.multiplayerWins >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data, roomPin) {
+      return data.keys().hasAll([
+          'roomPin', 'hostUid', 'hostName', 'title', 'status',
+          'totalRounds', 'roundIndex', 'roundPhase',
+          'cifrasSeconds', 'letrasSeconds',
+          'roundStartedAtMs', 'roundEndsAtMs',
+          'target', 'numbers', 'letters', 'bestPossible',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomPin', 'hostUid', 'hostName', 'title', 'status',
+          'totalRounds', 'roundIndex', 'roundPhase',
+          'cifrasSeconds', 'letrasSeconds',
+          'roundStartedAtMs', 'roundEndsAtMs',
+          'target', 'numbers', 'letters', 'bestPossible',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidPin(data.roomPin) && data.roomPin == roomPin
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 60
+        && data.status in ['lobby', 'playing', 'round_results', 'finished']
+        && data.totalRounds is int && data.totalRounds >= 2 && data.totalRounds <= 12
+        && data.roundIndex is int && data.roundIndex >= 0 && data.roundIndex < data.totalRounds
+        && data.roundPhase in ['cifras', 'letras']
+        && data.cifrasSeconds is int && data.cifrasSeconds >= 15 && data.cifrasSeconds <= 90
+        && data.letrasSeconds is int && data.letrasSeconds >= 15 && data.letrasSeconds <= 90
+        && data.roundStartedAtMs is int && data.roundStartedAtMs >= 0
+        && data.roundEndsAtMs is int && data.roundEndsAtMs >= 0
+        && data.target is int && data.target >= 0 && data.target <= 1999
+        && data.numbers is list && data.numbers.size() <= 6
+        && (data.numbers.size() == 0 || data.numbers[0] is int)
+        && data.letters is list && data.letters.size() <= 10
+        && (data.letters.size() == 0 || (data.letters[0] is string && data.letters[0].size() <= 2))
+        && data.bestPossible is string && data.bestPossible.size() <= 140
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomPlayer(data, roomPin, playerId) {
+      return data.keys().hasAll([
+          'uid', 'roomPin', 'hostUid', 'displayName', 'avatarColor',
+          'score', 'lastRoundPoints', 'lastRoundAnswer', 'lastRoundDetail',
+          'lastSubmittedRound', 'streak', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'roomPin', 'hostUid', 'displayName', 'avatarColor',
+          'score', 'lastRoundPoints', 'lastRoundAnswer', 'lastRoundDetail',
+          'lastSubmittedRound', 'streak', 'joinedAt', 'updatedAt'
+        ])
+        && isValidId(data.uid) && data.uid == playerId
+        && isValidPin(data.roomPin) && data.roomPin == roomPin
+        && isValidId(data.hostUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && isValidColor(data.avatarColor)
+        && data.score is int && data.score >= 0
+        && data.lastRoundPoints is int && data.lastRoundPoints >= 0 && data.lastRoundPoints <= 30
+        && data.lastRoundAnswer is string && data.lastRoundAnswer.size() <= 80
+        && data.lastRoundDetail is string && data.lastRoundDetail.size() <= 140
+        && data.lastSubmittedRound is int && data.lastSubmittedRound >= -1 && data.lastSubmittedRound <= 20
+        && data.streak is int && data.streak >= 0
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomSubmission(data, roomPin, submissionId) {
+      return data.keys().hasAll([
+          'uid', 'roomPin', 'hostUid', 'roundIndex', 'phase',
+          'answer', 'numericValue', 'points', 'detail', 'elapsedMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'roomPin', 'hostUid', 'roundIndex', 'phase',
+          'answer', 'numericValue', 'points', 'detail', 'elapsedMs', 'createdAt'
+        ])
+        && isValidId(data.uid) && data.uid == request.auth.uid
+        && isValidPin(data.roomPin) && data.roomPin == roomPin
+        && isValidId(data.hostUid)
+        && data.roundIndex is int && data.roundIndex >= 0 && data.roundIndex <= 20
+        && submissionId == string(data.roundIndex) + '_' + request.auth.uid
+        && data.phase in ['cifras', 'letras']
+        && data.answer is string && data.answer.size() <= 80
+        && data.numericValue is int && data.numericValue >= 0 && data.numericValue <= 1000000000
+        && data.points is int && data.points >= 0 && data.points <= 20
+        && data.detail is string && data.detail.size() <= 140
+        && data.elapsedMs is int && data.elapsedMs >= 0 && data.elapsedMs <= 300000
+        && data.createdAt is timestamp;
+    }
+
+    // /users/{userId} — Strict PII Isolation
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'avatarColor',
+          'totalPoints', 'roundsPlayed', 'gamesPlayed',
+          'exactCifrasCount', 'longestWord', 'multiplayerWins', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // /rooms/{roomPin} — Kahoot-Style Multiplayer Rooms
+    match /rooms/{roomPin} {
+      allow get: if isVerifiedUser() && isValidPin(roomPin);
+      allow list: if isVerifiedUser() && existing().hostUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidPin(roomPin)
+        && isValidRoom(incoming(), roomPin)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'lobby'
+        && incoming().roundIndex == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidPin(roomPin)
+        && isValidRoom(incoming(), roomPin)
+        && existing().hostUid == request.auth.uid
+        && existing().status != 'finished'
+        && incoming().roomPin == existing().roomPin
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Start round (lobby -> playing, or round_results -> playing)
+          (
+            (existing().status == 'lobby' || existing().status == 'round_results')
+            && incoming().status == 'playing'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'roundIndex', 'roundPhase',
+              'target', 'numbers', 'letters', 'bestPossible',
+              'roundStartedAtMs', 'roundEndsAtMs', 'updatedAt'
+            ])
+          )
+          // Action 2: Close round and reveal results (playing -> round_results)
+          || (
+            existing().status == 'playing'
+            && incoming().status == 'round_results'
+            && incoming().roundIndex == existing().roundIndex
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'bestPossible', 'updatedAt'
+            ])
+          )
+          // Action 3: Finish match and show podium (round_results -> finished)
+          || (
+            existing().status == 'round_results'
+            && incoming().status == 'finished'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidPin(roomPin)
+        && existing().hostUid == request.auth.uid;
+
+      // /rooms/{roomPin}/players/{playerId}
+      match /players/{playerId} {
+        allow get: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomPin));
+
+        // Secure list query: no get()/exists() in list; relies on roomPin field
+        allow list: if isVerifiedUser() && existing().roomPin == roomPin;
+
+        allow create: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomPin, playerId)
+          && incoming().score == 0
+          && incoming().lastRoundPoints == 0
+          && incoming().streak == 0
+          && incoming().lastSubmittedRound == -1
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomPin))
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.status != 'finished'
+          && incoming().hostUid == get(/databases/$(database)/documents/rooms/$(roomPin)).data.hostUid;
+
+        allow update: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(playerId)
+          && isValidRoomPlayer(incoming(), roomPin, playerId)
+          && incoming().uid == existing().uid
+          && incoming().roomPin == existing().roomPin
+          && incoming().hostUid == existing().hostUid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomPin))
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.status != 'finished'
+          && (
+            // Action 1: Host updates player score & round result
+            (
+              get(/databases/$(database)/documents/rooms/$(roomPin)).data.hostUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'score', 'lastRoundPoints', 'lastRoundAnswer',
+                'lastRoundDetail', 'lastSubmittedRound', 'streak', 'updatedAt'
+              ])
+            )
+            // Action 2: Player updates own displayName/avatarColor in lobby
+            || (
+              playerId == request.auth.uid
+              && get(/databases/$(database)/documents/rooms/$(roomPin)).data.status == 'lobby'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'avatarColor', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(playerId)
+          && (
+            playerId == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/rooms/$(roomPin))
+              && get(/databases/$(database)/documents/rooms/$(roomPin)).data.hostUid == request.auth.uid
+            )
+          );
+      }
+
+      // /rooms/{roomPin}/submissions/{submissionId}
+      match /submissions/{submissionId} {
+        allow get: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(submissionId)
+          && (existing().uid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+        allow list: if isVerifiedUser()
+          && (existing().uid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidPin(roomPin)
+          && isValidId(submissionId)
+          && isValidRoomSubmission(incoming(), roomPin, submissionId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomPin))
+          && exists(/databases/$(database)/documents/rooms/$(roomPin)/players/$(request.auth.uid))
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.status == 'playing'
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.roundIndex == incoming().roundIndex
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.roundPhase == incoming().phase
+          && get(/databases/$(database)/documents/rooms/$(roomPin)).data.hostUid == incoming().hostUid;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

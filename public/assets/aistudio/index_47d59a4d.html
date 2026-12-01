@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Cifras y Letras TV</title>
+    <meta name="description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
+    <meta property="og:title" content="Cifras y Letras TV" />
+    <meta property="og:description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#070D19" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="CifrasLetras" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" crossorigin href="./assets/app.css" />
+    <script type="module" crossorigin src="./assets/app.js"></script>
+  </head>
+  <body class="bg-[#070D19] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-100">
+    <div
+      id="pwa-premount-bar"
+      class="bg-[#0F1B33] border-b border-cyan-500/30 px-4 py-2.5 text-sm text-slate-100"
+    >
+      <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <p class="font-medium text-slate-200">
+          Instálalo, fíjalo y recárgalo.
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            id="pwa-premount-btn"
+            type="button"
+            class="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm whitespace-nowrap cursor-pointer"
+          >
+            Instalar como PWA
+          </button>
+        </div>
+      </div>
+      <p id="pwa-premount-hint" hidden class="max-w-7xl mx-auto mt-2 text-xs text-cyan-200">
+        Pulsa el icono de instalar en la barra de direcciones (o el menú del navegador → Instalar aplicación), fíjalo y recárgalo.
+      </p>
+    </div>
+    <script>
+      (function () {
+        var bar = document.getElementById('pwa-premount-bar');
+        var btn = document.getElementById('pwa-premount-btn');
+        var hint = document.getElementById('pwa-premount-hint');
+        var isStandalone =
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+          window.navigator.standalone === true;
+        if (isStandalone && bar) {
+          bar.hidden = true;
+        }
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__deferredPwaPrompt = e;
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__deferredPwaPrompt = null;
+          if (bar) bar.hidden = true;
+        });
+        if (btn) {
+          btn.addEventListener('click', function () {
+            var promptEvt = window.__deferredPwaPrompt;
+            if (promptEvt && typeof promptEvt.prompt === 'function') {
+              promptEvt.prompt();
+              if (promptEvt.userChoice) {
+                promptEvt.userChoice.finally(function () {
+                  window.__deferredPwaPrompt = null;
+                });
+              }
+            } else if (hint) {
+              hint.hidden = !hint.hidden;
+            }
+          });
+        }
+      })();
+    </script>
+    <div id="root"></div>
+  </body>
+</html>

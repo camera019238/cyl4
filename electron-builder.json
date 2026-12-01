@@ -1,0 +1,37 @@
+{
+  "appId": "com.cifrasyletras.tv",
+  "productName": "Cifras y Letras TV",
+  "copyright": "Cifras y Letras TV",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "icon": "public/icon.ico",
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      },
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "portable": {
+    "artifactName": "CifrasYLetrasTV-Portable-${version}.exe"
+  },
+  "nsis": {
+    "artifactName": "CifrasYLetrasTV-Setup-${version}.exe",
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Cifras y Letras TV"
+  }
+}

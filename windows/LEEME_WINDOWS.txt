@@ -1,0 +1,18 @@
+CIFRAS Y LETRAS TV - VERSION DE ESCRITORIO PARA WINDOWS (.EXE)
+================================================================
+
+METODO 1 (SIN INSTALAR NADA - COMPILADOR INTEGRADO EN WINDOWS):
+1. En la raiz del proyecto ejecuta: npm run build
+2. Haz doble clic en: windows\GENERAR_EJECUTABLE_WINDOWS.bat
+3. Se creara: release\CifrasYLetrasTV-Portable.exe
+   (Un unico archivo .exe con la aplicacion, el icono y cabecera.mp4 incluidos).
+
+TRIBUNAL GEMINI EN ESCRITORIO:
+- Define la variable de entorno GEMINI_API_KEY antes de abrir el .exe, o
+- Guarda tu clave en %LocalAppData%\CifrasYLetrasTV\gemini.key (o en un archivo .env junto al .exe).
+
+METODO 2 (INSTALADOR ELECTRON + PORTABLE .EXE):
+1. Asegurate de tener Node.js instalado en Windows.
+2. Haz doble clic en: windows\COMPILAR_ELECTRON_WINDOWS.bat
+   (o ejecuta "npm run desktop:win" tras instalar electron y electron-builder).
+3. En la carpeta "release\" tendras tanto el instalador Setup (.exe) como la version Portable (.exe).

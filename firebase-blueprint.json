@@ -1,0 +1,334 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado y estadísticas sincronizadas de un usuario autenticado.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "avatarColor": {
+          "type": "string",
+          "enum": ["cyan", "amber", "emerald", "rose", "violet"]
+        },
+        "totalPoints": {
+          "type": "integer"
+        },
+        "roundsPlayed": {
+          "type": "integer"
+        },
+        "gamesPlayed": {
+          "type": "integer"
+        },
+        "exactCifrasCount": {
+          "type": "integer"
+        },
+        "longestWord": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "multiplayerWins": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "avatarColor",
+        "totalPoints",
+        "roundsPlayed",
+        "gamesPlayed",
+        "exactCifrasCount",
+        "longestWord",
+        "multiplayerWins",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Sala multijugador en vivo estilo Kahoot identificada por un PIN de 6 dígitos.",
+      "type": "object",
+      "properties": {
+        "roomPin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["lobby", "playing", "round_results", "finished"]
+        },
+        "totalRounds": {
+          "type": "integer"
+        },
+        "roundIndex": {
+          "type": "integer"
+        },
+        "roundPhase": {
+          "type": "string",
+          "enum": ["cifras", "letras"]
+        },
+        "cifrasSeconds": {
+          "type": "integer"
+        },
+        "letrasSeconds": {
+          "type": "integer"
+        },
+        "roundStartedAtMs": {
+          "type": "integer"
+        },
+        "roundEndsAtMs": {
+          "type": "integer"
+        },
+        "target": {
+          "type": "integer"
+        },
+        "numbers": {
+          "type": "array"
+        },
+        "letters": {
+          "type": "array"
+        },
+        "bestPossible": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomPin",
+        "hostUid",
+        "hostName",
+        "title",
+        "status",
+        "totalRounds",
+        "roundIndex",
+        "roundPhase",
+        "cifrasSeconds",
+        "letrasSeconds",
+        "roundStartedAtMs",
+        "roundEndsAtMs",
+        "target",
+        "numbers",
+        "letters",
+        "bestPossible",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Participante conectado en una sala multijugador y su puntuación acumulada.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomPin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "avatarColor": {
+          "type": "string",
+          "enum": ["cyan", "amber", "emerald", "rose", "violet"]
+        },
+        "score": {
+          "type": "integer"
+        },
+        "lastRoundPoints": {
+          "type": "integer"
+        },
+        "lastRoundAnswer": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastRoundDetail": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "lastSubmittedRound": {
+          "type": "integer"
+        },
+        "streak": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "roomPin",
+        "hostUid",
+        "displayName",
+        "avatarColor",
+        "score",
+        "lastRoundPoints",
+        "lastRoundAnswer",
+        "lastRoundDetail",
+        "lastSubmittedRound",
+        "streak",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "RoomSubmission": {
+      "title": "RoomSubmission",
+      "description": "Respuesta bloqueada de un concursante en una ronda concreta de la sala.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomPin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundIndex": {
+          "type": "integer"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["cifras", "letras"]
+        },
+        "answer": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "numericValue": {
+          "type": "integer"
+        },
+        "points": {
+          "type": "integer"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "elapsedMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "roomPin",
+        "hostUid",
+        "roundIndex",
+        "phase",
+        "answer",
+        "numericValue",
+        "points",
+        "detail",
+        "elapsedMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil privado y progreso de cada usuario autenticado, accesible solo por su propietario."
+    },
+    "/rooms/{roomPin}": {
+      "schema": { "$ref": "#/entities/MultiplayerRoom" },
+      "description": "Salas multijugador activas con PIN de 6 dígitos y estado de ronda sincronizado."
+    },
+    "/rooms/{roomPin}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Subcolección de concursantes de la sala con puntuaciones y racha."
+    },
+    "/rooms/{roomPin}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/RoomSubmission" },
+      "description": "Respuestas enviadas por los jugadores por ronda ({roundIndex}_{uid})."
+    }
+  }
+}
