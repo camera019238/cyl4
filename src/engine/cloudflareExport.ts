@@ -476,7 +476,7 @@ function pickCpuFromSuggestions(matches: RackWordMatch[], difficulty?: CpuDiffic
   return { word: pick.word, points: pick.length, detail: pick.detail };
 }
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
 let activeModelIndex = 0;
 let fallbackCooldownUntil = 0;
 const FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
@@ -490,9 +490,9 @@ function getPreferredModelOrder(): string[] {
   return [primary, ...rest];
 }
 
-function isTokenLimitError(status: number, message: string): boolean {
-  if (status === 429) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429/i.test(message);
+function shouldFallbackToNextModel(status: number, message: string): boolean {
+  if (status === 503 || status === 429 || status === 404 || status === 500 || status === 502 || status === 504) return true;
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model/i.test(message);
 }
 
 async function callGeminiJson(apiKey: string, systemText: string, userText: string, responseSchema: unknown): Promise<Record<string, unknown>> {
@@ -500,7 +500,15 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
   let lastErr: Error | null = null;
   for (let i = 0; i < modelOrder.length; i++) {
     const model = modelOrder[i];
-    const thinkingLevel = model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW';
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema,
+    };
+    if (model !== 'gemini-2.5-flash') {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW',
+      };
+    }
     const resp = await fetch(
       \`https://generativelanguage.googleapis.com/v1beta/models/\${model}:generateContent\`,
       {
@@ -513,11 +521,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents: [{ role: 'user', parts: [{ text: userText }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            thinkingConfig: { thinkingLevel },
-          },
+          generationConfig,
         }),
       },
     );
@@ -525,7 +529,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       const txt = await resp.text().catch(() => '');
       const err = new Error(\`Gemini HTTP \${resp.status}\${txt ? \`: \${txt.slice(0, 140)}\` : ''}\`);
       lastErr = err;
-      if (i + 1 < modelOrder.length && isTokenLimitError(resp.status, txt)) {
+      if (i + 1 < modelOrder.length && shouldFallbackToNextModel(resp.status, txt)) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
         if (nextIdx >= 0) {
           activeModelIndex = nextIdx;
@@ -540,8 +544,8 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
     };
     const finishReason = data.candidates?.[0]?.finishReason;
     const raw = (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
-    if (finishReason === 'MAX_TOKENS') {
-      const err = new Error('TOKEN_LIMIT_EXCEEDED: MAX_TOKENS');
+    if (finishReason === 'MAX_TOKENS' || !raw) {
+      const err = new Error(finishReason === 'MAX_TOKENS' ? 'TOKEN_LIMIT_EXCEEDED: MAX_TOKENS' : 'Gemini devolvió una respuesta vacía.');
       lastErr = err;
       if (i + 1 < modelOrder.length) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
@@ -553,7 +557,6 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       }
       throw err;
     }
-    if (!raw) throw new Error('Gemini devolvió una respuesta vacía.');
     try {
       return JSON.parse(raw) as Record<string, unknown>;
     } catch (parseErr) {
@@ -758,7 +761,7 @@ function pickCpuFromSuggestions(matches: RackWordMatch[], difficulty?: CpuDiffic
   return { word: pick.word, points: pick.length, detail: pick.detail };
 }
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
 let activeModelIndex = 0;
 let fallbackCooldownUntil = 0;
 const FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
@@ -772,9 +775,9 @@ function getPreferredModelOrder(): string[] {
   return [primary, ...rest];
 }
 
-function isTokenLimitError(status: number, message: string): boolean {
-  if (status === 429) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429/i.test(message);
+function shouldFallbackToNextModel(status: number, message: string): boolean {
+  if (status === 503 || status === 429 || status === 404 || status === 500 || status === 502 || status === 504) return true;
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model/i.test(message);
 }
 
 async function callGeminiJson(apiKey: string, systemText: string, userText: string, responseSchema: unknown): Promise<Record<string, unknown>> {
@@ -782,7 +785,15 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
   let lastErr: Error | null = null;
   for (let i = 0; i < modelOrder.length; i++) {
     const model = modelOrder[i];
-    const thinkingLevel = model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW';
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema,
+    };
+    if (model !== 'gemini-2.5-flash') {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW',
+      };
+    }
     const resp = await fetch(
       \`https://generativelanguage.googleapis.com/v1beta/models/\${model}:generateContent\`,
       {
@@ -795,11 +806,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents: [{ role: 'user', parts: [{ text: userText }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            thinkingConfig: { thinkingLevel },
-          },
+          generationConfig,
         }),
       },
     );
@@ -807,7 +814,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       const txt = await resp.text().catch(() => '');
       const err = new Error(\`Gemini HTTP \${resp.status}\${txt ? \`: \${txt.slice(0, 140)}\` : ''}\`);
       lastErr = err;
-      if (i + 1 < modelOrder.length && isTokenLimitError(resp.status, txt)) {
+      if (i + 1 < modelOrder.length && shouldFallbackToNextModel(resp.status, txt)) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
         if (nextIdx >= 0) {
           activeModelIndex = nextIdx;
@@ -822,8 +829,8 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
     };
     const finishReason = data.candidates?.[0]?.finishReason;
     const raw = (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
-    if (finishReason === 'MAX_TOKENS') {
-      const err = new Error('TOKEN_LIMIT_EXCEEDED: MAX_TOKENS');
+    if (finishReason === 'MAX_TOKENS' || !raw) {
+      const err = new Error(finishReason === 'MAX_TOKENS' ? 'TOKEN_LIMIT_EXCEEDED: MAX_TOKENS' : 'Gemini devolvió una respuesta vacía.');
       lastErr = err;
       if (i + 1 < modelOrder.length) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
@@ -835,7 +842,6 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       }
       throw err;
     }
-    if (!raw) throw new Error('Gemini devolvió una respuesta vacía.');
     try {
       return JSON.parse(raw) as Record<string, unknown>;
     } catch (parseErr) {
@@ -958,7 +964,21 @@ export async function onRequestPost(context: {
     }
     const excludedStr = excludeWords.length > 0 ? ' Evita repetir estas palabras: [' + excludeWords.slice(0, 12).join(', ') + '].' : '';
     let lastErr = '';
-    for (const model of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+    for (const model of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']) {
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            word: { type: 'STRING' },
+            definition: { type: 'STRING' },
+          },
+          required: ['word', 'definition'],
+        },
+      };
+      if (model !== 'gemini-2.5-flash') {
+        generationConfig.thinkingConfig = { thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW' };
+      }
       const resp = await fetch(
         'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
         {
@@ -986,18 +1006,7 @@ export async function onRequestPost(context: {
                 ],
               },
             ],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                  word: { type: 'STRING' },
-                  definition: { type: 'STRING' },
-                },
-                required: ['word', 'definition'],
-              },
-              thinkingConfig: { thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW' },
-            },
+            generationConfig,
           }),
         },
       );
@@ -1010,7 +1019,13 @@ export async function onRequestPost(context: {
       };
       const raw = (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
       if (!raw) continue;
-      const parsed = JSON.parse(raw) as { word?: unknown; definition?: unknown };
+      let parsed: { word?: unknown; definition?: unknown };
+      try {
+        parsed = JSON.parse(raw) as { word?: unknown; definition?: unknown };
+      } catch {
+        lastErr = 'JSON inválido desde Gemini';
+        continue;
+      }
       const normalized = typeof parsed.word === 'string' ? normalizeSpanishWord(parsed.word).replace(/[^A-ZÑ]/g, '') : '';
       if (normalized.length < 5 || normalized.length > 10) {
         return Response.json({ error: 'La API devolvió una palabra con longitud no válida.' }, { status: 502 });
@@ -1626,7 +1641,7 @@ function pickCpuFromSuggestions(matches: RackWordMatch[], difficulty?: CpuDiffic
   return { word: pick.word, points: pick.length, detail: pick.detail };
 }
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
 let activeModelIndex = 0;
 let fallbackCooldownUntil = 0;
 const FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
@@ -1640,9 +1655,9 @@ function getPreferredModelOrder(): string[] {
   return [primary, ...rest];
 }
 
-function isTokenLimitError(status: number, message: string): boolean {
-  if (status === 429) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429/i.test(message);
+function shouldFallbackToNextModel(status: number, message: string): boolean {
+  if (status === 503 || status === 429 || status === 404 || status === 500 || status === 502 || status === 504) return true;
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model/i.test(message);
 }
 
 async function callGeminiJson(apiKey: string, systemText: string, userText: string, responseSchema: unknown) {
@@ -1650,7 +1665,15 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
   let lastErr: Error | null = null;
   for (let i = 0; i < modelOrder.length; i++) {
     const model = modelOrder[i];
-    const thinkingLevel = model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW';
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema,
+    };
+    if (model !== 'gemini-2.5-flash') {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW',
+      };
+    }
     const resp = await fetch(
       \`https://generativelanguage.googleapis.com/v1beta/models/\${model}:generateContent\`,
       {
@@ -1663,11 +1686,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents: [{ role: 'user', parts: [{ text: userText }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            thinkingConfig: { thinkingLevel },
-          },
+          generationConfig,
         }),
       },
     );
@@ -1675,7 +1694,7 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       const txt = await resp.text().catch(() => '');
       const err = new Error(\`Gemini HTTP \${resp.status}\${txt ? \`: \${txt.slice(0, 140)}\` : ''}\`);
       lastErr = err;
-      if (i + 1 < modelOrder.length && isTokenLimitError(resp.status, txt)) {
+      if (i + 1 < modelOrder.length && shouldFallbackToNextModel(resp.status, txt)) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
         if (nextIdx >= 0) {
           activeModelIndex = nextIdx;
@@ -1690,8 +1709,8 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
     };
     const finishReason = data.candidates?.[0]?.finishReason;
     const raw = (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
-    if (finishReason === 'MAX_TOKENS') {
-      const err = new Error('TOKEN_LIMIT_EXCEEDED: MAX_TOKENS');
+    if (finishReason === 'MAX_TOKENS' || !raw) {
+      const err = new Error(finishReason === 'MAX_TOKENS' ? 'TOKEN_LIMIT_EXCEEDED: MAX_TOKENS' : 'Gemini devolvió una respuesta vacía.');
       lastErr = err;
       if (i + 1 < modelOrder.length) {
         const nextIdx = GEMINI_MODELS.indexOf(modelOrder[i + 1] as (typeof GEMINI_MODELS)[number]);
@@ -1703,7 +1722,6 @@ async function callGeminiJson(apiKey: string, systemText: string, userText: stri
       }
       throw err;
     }
-    if (!raw) throw new Error('Gemini devolvió una respuesta vacía.');
     try {
       return JSON.parse(raw) as Record<string, unknown>;
     } catch (parseErr) {

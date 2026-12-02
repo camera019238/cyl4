@@ -28,7 +28,11 @@ interface CpuLetrasPlay {
   detail: string;
 }
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const GEMINI_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 type GeminiModelId = (typeof GEMINI_MODELS)[number];
 
 let activeModelIndex = 0;
@@ -44,23 +48,39 @@ function getPreferredModelOrder(): GeminiModelId[] {
   return [primary, ...rest];
 }
 
-function isTokenLimitError(err: unknown): boolean {
+function shouldFallbackToNextModel(err: unknown): boolean {
   if (!err) return false;
-  const rec = err as { status?: unknown; code?: unknown; message?: unknown };
+  const rec = err as {
+    status?: unknown;
+    code?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+  };
   const status =
     typeof rec.status === 'number'
       ? rec.status
-      : typeof rec.code === 'number'
-        ? rec.code
-        : 0;
+      : typeof rec.statusCode === 'number'
+        ? rec.statusCode
+        : typeof rec.code === 'number'
+          ? rec.code
+          : 0;
   const msg =
     err instanceof Error
       ? err.message
       : typeof rec.message === 'string'
         ? rec.message
         : String(err);
-  if (status === 429) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429/i.test(
+  if (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model|respuesta vac[ií]a/i.test(
     msg,
   );
 }
@@ -91,21 +111,30 @@ async function generateJsonWithModelFallback(
 
   for (let i = 0; i < modelOrder.length; i++) {
     const model = modelOrder[i];
-    const thinkingLevel =
-      model === 'gemini-3.1-flash-lite'
-        ? ThinkingLevel.MINIMAL
-        : ThinkingLevel.LOW;
+    const config: {
+      systemInstruction: string;
+      responseMimeType: string;
+      responseSchema: Record<string, unknown>;
+      thinkingConfig?: { thinkingLevel: ThinkingLevel };
+    } = {
+      systemInstruction: params.systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: params.responseSchema,
+    };
+    if (model !== 'gemini-2.5-flash') {
+      config.thinkingConfig = {
+        thinkingLevel:
+          model === 'gemini-3.1-flash-lite'
+            ? ThinkingLevel.MINIMAL
+            : ThinkingLevel.LOW,
+      };
+    }
 
     try {
       const response = await ai.models.generateContent({
         model,
         contents: params.contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          thinkingConfig: { thinkingLevel },
-          responseMimeType: 'application/json',
-          responseSchema: params.responseSchema,
-        },
+        config,
       });
 
       const finishReason = response.candidates?.[0]?.finishReason;
@@ -118,13 +147,13 @@ async function generateJsonWithModelFallback(
         throw new Error('Gemini devolvió una respuesta vacía.');
       }
 
-      // Validate JSON parses cleanly before committing; truncated JSON triggers token fallback
+      // Validate JSON parses cleanly before committing; truncated JSON triggers fallback
       JSON.parse(rawText);
       return { rawText, modelUsed: model };
     } catch (err) {
       lastErr = err;
       const hasNext = i + 1 < modelOrder.length;
-      if (hasNext && isTokenLimitError(err)) {
+      if (hasNext && (shouldFallbackToNextModel(err) || err instanceof SyntaxError)) {
         const nextModel = modelOrder[i + 1];
         const nextIdx = GEMINI_MODELS.indexOf(nextModel);
         if (nextIdx >= 0) {
@@ -132,7 +161,7 @@ async function generateJsonWithModelFallback(
           fallbackCooldownUntil = Date.now() + FALLBACK_COOLDOWN_MS;
         }
         console.warn(
-          `[Gemini] Límite de tokens/cuota en ${model}; cambiando automáticamente a ${nextModel}.`,
+          `[Gemini] Fallo temporal/503/cuota en ${model}; cambiando automáticamente a ${nextModel}.`,
         );
         continue;
       }

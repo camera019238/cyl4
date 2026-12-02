@@ -131,8 +131,17 @@ function getPreferredModelOrder(): string[] {
 }
 
 function shouldFallbackToNextModel(status: number, message: string): boolean {
-  if (status === 429 || status === 404) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429|not.?found|unsupported|not.?supported|unknown.?model/i.test(
+  if (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model/i.test(
     message,
   );
 }
@@ -248,7 +257,21 @@ async function solveRackWithModelFallback(apiKey: string, rack: string[]) {
       throw err;
     }
 
-    if (!rawText) throw new Error('Gemini devolvió una respuesta vacía.');
+    if (!rawText) {
+      const err = new Error('Gemini devolvió una respuesta vacía.');
+      lastErr = err;
+      if (i + 1 < modelOrder.length) {
+        const nextIdx = GEMINI_MODELS.indexOf(
+          modelOrder[i + 1] as (typeof GEMINI_MODELS)[number],
+        );
+        if (nextIdx >= 0) {
+          activeModelIndex = nextIdx;
+          fallbackCooldownUntil = Date.now() + FALLBACK_COOLDOWN_MS;
+        }
+        continue;
+      }
+      throw err;
+    }
 
     try {
       return JSON.parse(rawText) as { suggestions?: unknown };

@@ -9,7 +9,11 @@ function normalizeSpanishWord(raw: string): string {
     .replace(/[ÚÙÜÛ]/g, 'U');
 }
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const GEMINI_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 let activeModelIndex = 0;
 let fallbackCooldownUntil = 0;
 const FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
@@ -23,9 +27,18 @@ function getPreferredModelOrder(): string[] {
   return [primary, ...rest];
 }
 
-function isTokenLimitError(status: number, message: string): boolean {
-  if (status === 429) return true;
-  return /token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|429/i.test(
+function shouldFallbackToNextModel(status: number, message: string): boolean {
+  if (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /503|502|504|500|429|404|unavailable|overload|high.?demand|service.?unavailable|temporarily|try.?again|token|max_tokens|resource_exhausted|quota|rate.?limit|limit|exceeded|too.?large|context|tpm|tpd|rpm|not.?found|unsupported|not.?supported|unknown.?model/i.test(
     message,
   );
 }
@@ -40,7 +53,15 @@ async function callGeminiJson(
   let lastErr: Error | null = null;
   for (let i = 0; i < modelOrder.length; i++) {
     const model = modelOrder[i];
-    const thinkingLevel = model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW';
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema,
+    };
+    if (model !== 'gemini-2.5-flash') {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW',
+      };
+    }
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
@@ -53,11 +74,7 @@ async function callGeminiJson(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents: [{ role: 'user', parts: [{ text: userText }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            thinkingConfig: { thinkingLevel },
-          },
+          generationConfig,
         }),
       },
     );
@@ -67,7 +84,7 @@ async function callGeminiJson(
         `Gemini HTTP ${resp.status}${txt ? `: ${txt.slice(0, 140)}` : ''}`,
       );
       lastErr = err;
-      if (i + 1 < modelOrder.length && isTokenLimitError(resp.status, txt)) {
+      if (i + 1 < modelOrder.length && shouldFallbackToNextModel(resp.status, txt)) {
         const nextIdx = GEMINI_MODELS.indexOf(
           modelOrder[i + 1] as (typeof GEMINI_MODELS)[number],
         );
@@ -90,8 +107,12 @@ async function callGeminiJson(
       data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ??
       ''
     ).trim();
-    if (finishReason === 'MAX_TOKENS') {
-      const err = new Error('TOKEN_LIMIT_EXCEEDED: MAX_TOKENS');
+    if (finishReason === 'MAX_TOKENS' || !raw) {
+      const err = new Error(
+        finishReason === 'MAX_TOKENS'
+          ? 'TOKEN_LIMIT_EXCEEDED: MAX_TOKENS'
+          : 'Gemini devolvió una respuesta vacía.',
+      );
       lastErr = err;
       if (i + 1 < modelOrder.length) {
         const nextIdx = GEMINI_MODELS.indexOf(
@@ -105,8 +126,25 @@ async function callGeminiJson(
       }
       throw err;
     }
-    if (!raw) throw new Error('Gemini devolvió una respuesta vacía.');
-    return JSON.parse(raw) as Record<string, unknown>;
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch (parseErr) {
+      lastErr =
+        parseErr instanceof Error
+          ? parseErr
+          : new Error('JSON inválido desde Gemini.');
+      if (i + 1 < modelOrder.length) {
+        const nextIdx = GEMINI_MODELS.indexOf(
+          modelOrder[i + 1] as (typeof GEMINI_MODELS)[number],
+        );
+        if (nextIdx >= 0) {
+          activeModelIndex = nextIdx;
+          fallbackCooldownUntil = Date.now() + FALLBACK_COOLDOWN_MS;
+        }
+        continue;
+      }
+      throw lastErr;
+    }
   }
   throw lastErr ?? new Error('Error al consultar Gemini.');
 }
