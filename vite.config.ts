@@ -124,8 +124,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Cifras y Letras TV',
-          short_name: 'CifrasLetras',
+          name: 'Cifras y Letras: Plató v4',
+          short_name: 'Plató v4',
           description:
             'Concurso de Cifras y Letras con diccionario español, solucionador paso a paso, duelo CPU y modo offline.',
           start_url: '/',

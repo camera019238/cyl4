@@ -309,7 +309,7 @@ export default {
           multiplayerWins: 0,
         };
         return Response.json(
-          { ok: true, token: `cf_token_${uid}_${Date.now()}`, profile },
+          { ok: true, token: `cf_tok::${uid}::${Date.now()}`, profile },
           { status: 201, headers: { 'Cache-Control': 'no-store' } },
         );
       } catch (err) {
@@ -333,7 +333,7 @@ export default {
         return Response.json(
           {
             ok: true,
-            token: `cf_token_${uid}_${Date.now()}`,
+            token: `cf_tok::${uid}::${Date.now()}`,
             profile: {
               uid,
               displayName: fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1),
@@ -369,7 +369,7 @@ export default {
         return Response.json(
           {
             ok: true,
-            token: `cf_qck_${uid}_${Date.now()}`,
+            token: `cf_tok::${uid}::${Date.now()}`,
             profile: {
               uid,
               displayName,
@@ -391,26 +391,151 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/auth/google' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          idToken?: unknown;
+          accessToken?: unknown;
+        };
+        const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+        const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+        if (!idToken && !accessToken) {
+          return Response.json({ error: 'Token de Google o Firebase requerido.' }, { status: 400 });
+        }
+        let verifiedUid = '';
+        let verifiedEmail = '';
+        let verifiedName = '';
+        let verifiedPhoto = '';
+
+        if (accessToken) {
+          const peopleRes = await fetch(
+            'https://people.googleapis.com/v1/people/me?personFields=names,photos,emailAddresses',
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+          if (peopleRes.ok) {
+            const pData = (await peopleRes.json()) as {
+              resourceName?: string;
+              names?: Array<{ displayName?: string }>;
+              photos?: Array<{ url?: string }>;
+              emailAddresses?: Array<{ value?: string }>;
+            };
+            if (pData.names?.[0]?.displayName) verifiedName = pData.names[0].displayName.trim();
+            if (pData.photos?.[0]?.url) verifiedPhoto = pData.photos[0].url.trim();
+            if (pData.emailAddresses?.[0]?.value) verifiedEmail = pData.emailAddresses[0].value.trim().toLowerCase();
+            if (pData.resourceName) {
+              const rawSub = pData.resourceName.replace(/^people\//, '');
+              if (rawSub) verifiedUid = `ggl_${rawSub}`;
+            }
+          }
+        }
+
+        if (!verifiedUid && idToken) {
+          const segments = idToken.split('.');
+          if (segments.length === 3) {
+            try {
+              const b64 = segments[1].replace(/-/g, '+').replace(/_/g, '/');
+              const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+              const payload = JSON.parse(atob(padded)) as {
+                user_id?: string;
+                sub?: string;
+                email?: string;
+                name?: string;
+                picture?: string;
+              };
+              const sub = payload.user_id || payload.sub;
+              if (sub && typeof sub === 'string') {
+                verifiedUid = `ggl_${sub}`;
+                verifiedEmail = (payload.email ?? verifiedEmail).trim().toLowerCase();
+                verifiedName = (payload.name ?? verifiedName).trim();
+                verifiedPhoto = (payload.picture ?? verifiedPhoto).trim();
+              }
+            } catch {
+              // Ignore malformed token
+            }
+          }
+        }
+
+        if (!verifiedUid) {
+          return Response.json({ error: 'No se pudo validar la sesión de Google.' }, { status: 401 });
+        }
+
+        const displayName = verifiedName || (verifiedEmail ? verifiedEmail.split('@')[0] : '') || 'Concursante';
+        return Response.json(
+          {
+            ok: true,
+            token: `cf_tok::${verifiedUid}::${Date.now()}`,
+            profile: {
+              uid: verifiedUid,
+              displayName: displayName.slice(0, 40),
+              email: verifiedEmail.slice(0, 160),
+              photoURL: verifiedPhoto || undefined,
+              provider: 'google' as const,
+              avatarColor: 'cyan' as const,
+              totalPoints: 0,
+              roundsPlayed: 0,
+              gamesPlayed: 0,
+              exactCifrasCount: 0,
+              longestWord: '',
+              multiplayerWins: 0,
+            },
+          },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : 'Error validando Google.' },
+          { status: 500 },
+        );
+      }
+    }
+
     if (url.pathname === '/api/auth/profile' && request.method === 'PATCH') {
+      const authHeader = request.headers.get('Authorization') ?? '';
+      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+      if (!token) {
+        return Response.json({ error: 'Sesión no autorizada.' }, { status: 401 });
+      }
+      const hdrUid = request.headers.get('X-User-Uid')?.trim() ?? '';
+      const uid =
+        /^[a-zA-Z0-9_-]{3,80}$/.test(hdrUid)
+          ? hdrUid
+          : token.startsWith('cf_tok::') && token.split('::')[1]
+            ? token.split('::')[1]
+            : 'usr_cf_active';
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       return Response.json(
         {
           ok: true,
           profile: {
-            uid: 'usr_cf_active',
-            displayName: 'Concursante',
-            email: 'concursante@cl.tv',
-            provider: 'email',
-            avatarColor: 'cyan',
-            totalPoints: 0,
-            roundsPlayed: 0,
-            gamesPlayed: 0,
-            exactCifrasCount: 0,
-            longestWord: '',
-            multiplayerWins: 0,
-            ...body,
+            uid,
+            displayName: typeof body.displayName === 'string' ? body.displayName.slice(0, 40) : 'Concursante',
+            email: '',
+            provider: uid.startsWith('ggl_') ? 'google' : uid.startsWith('usr_qck_') ? 'quick' : 'email',
+            avatarColor: typeof body.avatarColor === 'string' ? body.avatarColor : 'cyan',
+            totalPoints: typeof body.totalPoints === 'number' ? Math.max(0, Math.round(body.totalPoints)) : 0,
+            roundsPlayed: typeof body.roundsPlayed === 'number' ? Math.max(0, Math.round(body.roundsPlayed)) : 0,
+            gamesPlayed: typeof body.gamesPlayed === 'number' ? Math.max(0, Math.round(body.gamesPlayed)) : 0,
+            exactCifrasCount: typeof body.exactCifrasCount === 'number' ? Math.max(0, Math.round(body.exactCifrasCount)) : 0,
+            longestWord: typeof body.longestWord === 'string' ? normalizeSpanishWord(body.longestWord).replace(/[^A-ZÑ]/g, '').slice(0, 24) : '',
+            multiplayerWins: body.incrementMultiplayerWin === true ? 1 : 0,
           },
         },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    const hdrUid = request.headers.get('X-User-Uid')?.trim() ?? '';
+    const bearerTok = (request.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+    const resolvedUid =
+      /^[a-zA-Z0-9_-]{3,80}$/.test(hdrUid)
+        ? hdrUid
+        : bearerTok.startsWith('cf_tok::') && bearerTok.split('::')[1]
+          ? bearerTok.split('::')[1]
+          : `usr_cf_${crypto.randomUUID().slice(0, 8)}`;
+
+    if (url.pathname === '/api/multiplayer/rooms' && request.method === 'GET') {
+      return Response.json(
+        { rooms: [], serverNowMs: Date.now() },
         { headers: { 'Cache-Control': 'no-store' } },
       );
     }
@@ -427,7 +552,12 @@ export default {
             ? body.title.trim()
             : `Plató de ${hostName}`;
         const pin = String(Math.floor(100000 + Math.random() * 900000));
-        const uid = `usr_cf_${crypto.randomUUID().slice(0, 8)}`;
+        const uid = resolvedUid;
+        const formatMode =
+          body.formatMode === 'cifras' || body.formatMode === 'letras'
+            ? body.formatMode
+            : 'alterno';
+        const now = Date.now();
         const room = {
           roomPin: pin,
           hostUid: uid,
@@ -436,7 +566,7 @@ export default {
           status: 'lobby',
           totalRounds: typeof body.totalRounds === 'number' ? body.totalRounds : 6,
           roundIndex: 0,
-          roundPhase: 'cifras',
+          roundPhase: formatMode === 'letras' ? 'letras' : 'cifras',
           cifrasSeconds: typeof body.cifrasSeconds === 'number' ? body.cifrasSeconds : 40,
           letrasSeconds: typeof body.letrasSeconds === 'number' ? body.letrasSeconds : 30,
           roundStartedAtMs: 0,
@@ -445,6 +575,15 @@ export default {
           numbers: [],
           letters: [],
           bestPossible: '',
+          isPublic: body.isPublic !== false,
+          formatMode,
+          teamMode: body.teamMode === true,
+          speedBonusEnabled: body.speedBonusEnabled !== false,
+          doubleFinalRound: body.doubleFinalRound === true,
+          extensionsUsed: 0,
+          chat: [],
+          reactions: [],
+          roundHistory: [],
         };
         const player = {
           uid,
@@ -458,15 +597,22 @@ export default {
           lastRoundDetail: '',
           lastSubmittedRound: -1,
           streak: 0,
+          ready: true,
+          team: 'A',
+          lastSeenAtMs: now,
+          exactCount: 0,
+          bestWord: '',
         };
         return Response.json(
           {
             ok: true,
+            serverNowMs: now,
             roomPin: pin,
             room,
             players: [player],
             mySubmission: null,
             hostSubmissions: [],
+            answeredUids: [],
           },
           { status: 201, headers: { 'Cache-Control': 'no-store' } },
         );
@@ -480,10 +626,12 @@ export default {
       if (match) {
         const pin = match[1];
         const sub = match[2] || '';
-        const uid = 'usr_guest';
+        const uid = resolvedUid;
+        const now = Date.now();
         if (sub === '/join' && request.method === 'POST') {
           const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
           return Response.json({
+            serverNowMs: now,
             room: {
               roomPin: pin,
               hostUid: 'host',
@@ -501,6 +649,15 @@ export default {
               numbers: [],
               letters: [],
               bestPossible: '',
+              isPublic: true,
+              formatMode: 'alterno',
+              teamMode: false,
+              speedBonusEnabled: true,
+              doubleFinalRound: false,
+              extensionsUsed: 0,
+              chat: [],
+              reactions: [],
+              roundHistory: [],
             },
             players: [
               {
@@ -511,21 +668,28 @@ export default {
                   typeof body.displayName === 'string'
                     ? body.displayName
                     : 'Concursante',
-                avatarColor: 'amber',
+                avatarColor: (body.avatarColor as any) || 'amber',
                 score: 0,
                 lastRoundPoints: 0,
                 lastRoundAnswer: '',
                 lastRoundDetail: '',
                 lastSubmittedRound: -1,
                 streak: 0,
+                ready: false,
+                team: 'B',
+                lastSeenAtMs: now,
+                exactCount: 0,
+                bestWord: '',
               },
             ],
             mySubmission: null,
             hostSubmissions: [],
+            answeredUids: [],
           });
         }
         if (sub === '/state' || sub === '') {
           return Response.json({
+            serverNowMs: now,
             room: {
               roomPin: pin,
               hostUid: 'host',
@@ -543,10 +707,20 @@ export default {
               numbers: [],
               letters: [],
               bestPossible: '',
+              isPublic: true,
+              formatMode: 'alterno',
+              teamMode: false,
+              speedBonusEnabled: true,
+              doubleFinalRound: false,
+              extensionsUsed: 0,
+              chat: [],
+              reactions: [],
+              roundHistory: [],
             },
             players: [],
             mySubmission: null,
             hostSubmissions: [],
+            answeredUids: [],
           });
         }
         if (sub === '/stream') {
@@ -554,10 +728,93 @@ export default {
             headers: {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache',
+              'X-Accel-Buffering': 'no',
             },
           });
         }
+        if (
+          sub === '/ready' ||
+          sub === '/chat' ||
+          sub === '/reaction' ||
+          sub === '/timer' ||
+          sub === '/rematch' ||
+          /^\/players\/[^/]+$/.test(sub)
+        ) {
+          return Response.json({ ok: true, serverNowMs: now });
+        }
         return Response.json({ ok: true });
+      }
+    }
+
+    if (url.pathname === '/api/llave-word' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          excludeWords?: unknown;
+        };
+        const excludeWords = Array.isArray(body.excludeWords)
+          ? body.excludeWords
+              .filter((item): item is string => typeof item === 'string')
+              .map((w) => normalizeSpanishWord(w).replace(/[^A-ZÑ]/g, ''))
+              .filter(Boolean)
+              .slice(0, 20)
+          : [];
+        const apiKey = env.GEMINI_API_KEY?.trim();
+        if (!apiKey) {
+          return Response.json(
+            {
+              error:
+                'Falta GEMINI_API_KEY en el Worker de Cloudflare (wrangler secret put GEMINI_API_KEY).',
+            },
+            { status: 503 },
+          );
+        }
+        const excludedStr =
+          excludeWords.length > 0
+            ? ` Evita repetir estas palabras: [${excludeWords.slice(0, 12).join(', ')}].`
+            : '';
+        const parsed = await callGeminiJson(
+          apiKey,
+          'Eres el director de pruebas de "La Llave" en Cifras y Letras España. Devuelve únicamente JSON con { "word": string, "definition": string }. "word" debe ser una sola palabra española real de 6 a 9 letras en mayúsculas (solo A-Z y Ñ, sin tildes). "definition" debe ser una definición breve en español (6-14 palabras) sin incluir la propia palabra.',
+          `Propón UNA palabra española clásica de concurso (entre 6 y 9 letras, sustantivo común, adjetivo o verbo en infinitivo RAE) con su definición breve sin revelar la palabra.${excludedStr}`,
+          {
+            type: 'OBJECT',
+            properties: {
+              word: { type: 'STRING' },
+              definition: { type: 'STRING' },
+            },
+            required: ['word', 'definition'],
+          },
+        );
+        const normalized =
+          typeof parsed.word === 'string'
+            ? normalizeSpanishWord(parsed.word).replace(/[^A-ZÑ]/g, '')
+            : '';
+        if (normalized.length < 5 || normalized.length > 10) {
+          return Response.json(
+            { error: 'La API devolvió una palabra con longitud no válida.' },
+            { status: 502 },
+          );
+        }
+        let definition =
+          typeof parsed.definition === 'string' && parsed.definition.trim()
+            ? parsed.definition.trim()
+            : 'Palabra española recogida en el diccionario oficial.';
+        const escapedWord = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        definition = definition
+          .replace(new RegExp(escapedWord, 'gi'), '_____')
+          .slice(0, 140);
+        return Response.json(
+          {
+            ok: true,
+            word: normalized,
+            length: normalized.length,
+            definition,
+          },
+          { headers: { 'Cache-Control': 'no-store' } },
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error interno.';
+        return Response.json({ error: msg }, { status: 502 });
       }
     }
 

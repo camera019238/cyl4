@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  ArrowRight,
   BookmarkPlus,
   Bot,
   Check,
@@ -12,12 +13,15 @@ import {
   KeyRound,
   Lightbulb,
   Link2,
+  Loader2,
+  Lock,
   Play,
   RotateCcw,
   Shuffle,
   Sparkles,
   Trophy,
   Undo2,
+  Unlock,
   Users,
   XCircle,
   Zap,
@@ -40,9 +44,12 @@ import {
 } from '../engine/dictionary';
 import {
   type CpuLetrasPlay,
+  fetchLlaveWordViaApi,
+  type LlaveWordChallenge,
   solveRackViaApi,
   verifyWordViaApi,
 } from '../engine/letrasApi';
+import { GAME_MODES_CATALOG } from '../engine/modes';
 import { soundEngine } from '../engine/sound';
 import {
   type AppSettings,
@@ -56,6 +63,7 @@ import { StudioTimer } from './StudioTimer';
 
 interface GameArenaProps {
   initialMode?: GameMode;
+  onSwitchMode?: (mode: GameMode) => void;
   settings: AppSettings;
   dictStats: DictionaryStats;
   stats?: PlayerStats;
@@ -155,6 +163,39 @@ function resolvePhaseTimeLimit(
     : settings.letrasTimeLimit;
 }
 
+const FALLBACK_LLAVE_WORDS: LlaveWordChallenge[] = [
+  {
+    word: 'BRUJULA',
+    length: 7,
+    definition: 'Instrumento con aguja imantada que señala siempre el norte.',
+  },
+  {
+    word: 'LAMPARA',
+    length: 7,
+    definition: 'Utensilio o aparato que sirve para dar luz en un espacio.',
+  },
+  {
+    word: 'ANCLAJE',
+    length: 7,
+    definition: 'Acción o punto de sujeción firme de una estructura o barco.',
+  },
+  {
+    word: 'TECLADO',
+    length: 7,
+    definition: 'Conjunto de teclas para escribir o tocar música.',
+  },
+  {
+    word: 'MIRADOR',
+    length: 7,
+    definition: 'Lugar alto o balcón pensado para contemplar un paisaje.',
+  },
+  {
+    word: 'VENTANA',
+    length: 7,
+    definition: 'Abertura en una pared que deja pasar la luz y el aire.',
+  },
+];
+
 const VERIFICATION_PHRASES = [
   'Consultando al tribunal lingüístico del plató…',
   'El jurado revisa cada letra bajo los focos…',
@@ -240,6 +281,7 @@ export function parsePuzzleCode(raw: string):
 
 export function GameArena({
   initialMode = 'partida',
+  onSwitchMode,
   settings,
   dictStats: _dictStats,
   pendingPuzzle,
@@ -254,7 +296,7 @@ export function GameArena({
   const prefersReducedMotion = useReducedMotion();
   const [mode, setMode] = useState<GameMode>(initialMode);
   const [phase, setPhase] = useState<GamePhase>(
-    initialMode === 'letras' ? 'letras' : 'cifras',
+    initialMode === 'letras' || initialMode === 'la_llave' ? 'letras' : 'cifras',
   );
   const [roundNum, setRoundNum] = useState(1);
   const [p1Score, setP1Score] = useState(0);
@@ -262,7 +304,14 @@ export function GameArena({
   const [blitzStreak, setBlitzStreak] = useState(0);
   const [survivalLives, setSurvivalLives] = useState(3);
   const [survivalRoundsCleared, setSurvivalRoundsCleared] = useState(0);
-  const [llavesUnlocked, setLlavesUnlocked] = useState(0);
+  const [llaveStatus, setLlaveStatus] = useState<'locked' | 'unlocked' | 'used'>('locked');
+  const [llaveChallenge, setLlaveChallenge] = useState<LlaveWordChallenge | null>(null);
+  const [llaveLoading, setLlaveLoading] = useState(false);
+  const [llaveNotice, setLlaveNotice] = useState<string | null>(null);
+  const [llaveGuess, setLlaveGuess] = useState('');
+  const [llaveAttempts, setLlaveAttempts] = useState<string[]>([]);
+  const [llaveSkipBusy, setLlaveSkipBusy] = useState(false);
+  const [usedLlaveWords, setUsedLlaveWords] = useState<string[]>([]);
   const [matchFinished, setMatchFinished] = useState(false);
   const [isRoundActive, setIsRoundActive] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -326,13 +375,31 @@ export function GameArena({
     ? mode === 'ronda_final'
       ? 4
       : mode === 'la_llave'
-        ? 3
+        ? 5
         : mode === 'gran_experto'
           ? 6
           : mode === 'maraton'
             ? 10
             : settings.roundsPerMatch
     : 0;
+  const isLlaveEnigmaPhase = mode === 'la_llave' && roundNum === 1;
+
+  const recommendedModes = useMemo(() => {
+    const priorityOrder: GameMode[] =
+      mode === 'la_llave'
+        ? ['ronda_final', 'duelo_final', 'supervivencia', 'blitz']
+        : ['la_llave', 'ronda_final', 'duelo_final', 'supervivencia', 'blitz', 'partida'];
+    const ordered = priorityOrder
+      .filter((id) => id !== mode)
+      .map((id) => GAME_MODES_CATALOG.find((m) => m.id === id))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    for (const item of GAME_MODES_CATALOG) {
+      if (item.id !== mode && !ordered.some((o) => o.id === item.id)) {
+        ordered.push(item);
+      }
+    }
+    return ordered.slice(0, 3);
+  }, [mode]);
 
   const wordDraft = useMemo(() => {
     const map = new Map(letrasTiles.map((t) => [t.id, t.letter]));
@@ -439,6 +506,11 @@ export function GameArena({
     setCopiedCode(false);
     setSavedPuzzleDone(false);
     setRevealOptimalSolution(false);
+    setLlaveGuess('');
+    setLlaveAttempts([]);
+    setLlaveNotice(null);
+    setLlaveLoading(false);
+    setLlaveSkipBusy(false);
   }, []);
 
   useEffect(() => {
@@ -450,11 +522,37 @@ export function GameArena({
 
   const lastInitialModeRef = useRef<GameMode>(initialMode);
 
+  const handleSwitchToMode = useCallback(
+    (nextMode: GameMode) => {
+      soundEngine.play('tick');
+      const nextPhase: GamePhase =
+        nextMode === 'letras' || nextMode === 'la_llave' ? 'letras' : 'cifras';
+      lastInitialModeRef.current = nextMode;
+      setMode(nextMode);
+      setPhase(nextPhase);
+      setRoundNum(1);
+      setP1Score(0);
+      setP2Score(0);
+      setBlitzStreak(0);
+      setSurvivalLives(3);
+      setSurvivalRoundsCleared(0);
+      setLlaveStatus('locked');
+      setLlaveChallenge(null);
+      setMatchFinished(false);
+      setDuelTurn(1);
+      setP1PendingResult(null);
+      resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, nextMode));
+      onSwitchMode?.(nextMode);
+    },
+    [onSwitchMode, resetBoardVisuals, settings],
+  );
+
   useEffect(() => {
     if (lastInitialModeRef.current === initialMode) return;
     lastInitialModeRef.current = initialMode;
     if (pendingPuzzle) return;
-    const nextPhase: GamePhase = initialMode === 'letras' ? 'letras' : 'cifras';
+    const nextPhase: GamePhase =
+      initialMode === 'letras' || initialMode === 'la_llave' ? 'letras' : 'cifras';
     setMode(initialMode);
     setPhase(nextPhase);
     setRoundNum(1);
@@ -463,7 +561,8 @@ export function GameArena({
     setBlitzStreak(0);
     setSurvivalLives(3);
     setSurvivalRoundsCleared(0);
-    setLlavesUnlocked(0);
+    setLlaveStatus('locked');
+    setLlaveChallenge(null);
     setMatchFinished(false);
     setDuelTurn(1);
     setP1PendingResult(null);
@@ -586,6 +685,46 @@ export function GameArena({
     dealLetrasTurn,
   ]);
 
+  const loadLlaveEnigmaChallenge = useCallback(async () => {
+    setLlaveLoading(true);
+    setLlaveNotice(null);
+    setLlaveGuess('');
+    setLlaveAttempts([]);
+    setLlaveChallenge(null);
+
+    const apiRes = await fetchLlaveWordViaApi(usedLlaveWords);
+    let picked: LlaveWordChallenge;
+    if (apiRes.ok) {
+      picked = {
+        word: apiRes.word,
+        length: apiRes.length,
+        definition: apiRes.definition,
+      };
+    } else {
+      const remaining = FALLBACK_LLAVE_WORDS.filter(
+        (item) => !usedLlaveWords.includes(item.word),
+      );
+      const pool = remaining.length > 0 ? remaining : FALLBACK_LLAVE_WORDS;
+      picked = pool[Math.floor(Math.random() * pool.length)];
+      setLlaveNotice('API sin conexión: usando palabra local de respaldo.');
+    }
+
+    setUsedLlaveWords((prev) => [...prev.slice(-14), picked.word]);
+    setLlaveChallenge(picked);
+    setLlaveLoading(false);
+    const roundDuration = resolvePhaseTimeLimit(settings, 'letras', 'la_llave');
+    setTimeLeft(roundDuration);
+    setMaxTime(roundDuration);
+    setExtraTimeUsed(false);
+    setIsRoundActive(true);
+    setIsPaused(false);
+    soundEngine.startRoundTrack('letras', roundDuration);
+    soundEngine.speak(
+      `Prueba de La Llave. Palabra de ${picked.length} letras.`,
+      settings.speechEnabled,
+    );
+  }, [settings, usedLlaveWords]);
+
   const startRound = () => {
     let nextRound = roundNum;
     let nextPhase: GamePhase = phase;
@@ -596,10 +735,11 @@ export function GameArena({
       setBlitzStreak(0);
       setSurvivalLives(3);
       setSurvivalRoundsCleared(0);
-      setLlavesUnlocked(0);
+      setLlaveStatus('locked');
+      setLlaveChallenge(null);
       setMatchFinished(false);
       nextRound = 1;
-      nextPhase = mode === 'letras' ? 'letras' : 'cifras';
+      nextPhase = mode === 'letras' || mode === 'la_llave' ? 'letras' : 'cifras';
       setRoundNum(1);
       setPhase(nextPhase);
     } else if (outcome) {
@@ -633,7 +773,7 @@ export function GameArena({
           soundEngine.play(p1Score >= 50 ? 'victory' : 'defeat');
         } else if (mode === 'la_llave') {
           onRecordMatchEnd('solo');
-          soundEngine.play(llavesUnlocked >= 3 ? 'victory' : llavesUnlocked > 0 ? 'win' : 'defeat');
+          soundEngine.play(llaveStatus !== 'locked' ? 'victory' : p1Score > 0 ? 'win' : 'defeat');
         } else {
           onRecordMatchEnd('solo');
           soundEngine.play(p1Score > 0 ? 'victory' : 'defeat');
@@ -656,6 +796,11 @@ export function GameArena({
     setP1PendingResult(null);
     resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, mode));
 
+    if (mode === 'la_llave' && nextRound === 1) {
+      void loadLlaveEnigmaChallenge();
+      return;
+    }
+
     if (nextPhase === 'cifras') {
       const { target, numbers } = generateCifrasRound({
         largeCount:
@@ -665,7 +810,7 @@ export function GameArena({
         expertRange:
           settings.expertTargetRange ||
           mode === 'gran_experto' ||
-          (mode === 'supervivencia' && roundNum >= 4),
+          (mode === 'supervivencia' && nextRound >= 4),
       });
       dealCifrasTurn(numbers, target);
     } else if (
@@ -934,11 +1079,19 @@ export function GameArena({
       if (!matches) {
         setHintText('Consultando pista a la API de Gemini…');
         const res = await solveRackViaApi(letrasTiles.map((t) => t.letter));
-        if (!res.ok) {
-          setHintText(res.error);
-          return;
+        if (res.ok) {
+          matches = res.bestWords;
+        } else {
+          await dictionaryEngine.ensureLoaded();
+          matches = dictionaryEngine.findValidWordsForRack(
+            letrasTiles.map((t) => t.letter),
+            12,
+          );
+          if (matches.length === 0) {
+            setHintText(res.error);
+            return;
+          }
         }
-        matches = res.bestWords;
         setCachedRackMatches(matches);
       }
 
@@ -1000,18 +1153,6 @@ export function GameArena({
         } else if (phase === 'letras' && basePoints >= 6) {
           pts = basePoints + 3;
           resolvedDetail = `${detailStr} (+3 bonus Experto)`;
-        }
-      } else if (mode === 'la_llave') {
-        const unlockedThisRound =
-          isPerfect ||
-          (phase === 'cifras' && basePoints >= 7) ||
-          (phase === 'letras' && basePoints >= 6);
-        if (unlockedThisRound) {
-          setLlavesUnlocked((k) => Math.min(3, k + 1));
-          pts = basePoints + 15;
-          resolvedDetail = `${detailStr} · ¡Llave abierta! (+15 pts)`;
-        } else if (pts > 0) {
-          resolvedDetail = `${detailStr} · Insuficiente para abrir llave`;
         }
       }
 
@@ -1324,9 +1465,174 @@ export function GameArena({
     [finishLetrasVerdict, mode, settings.cpuDifficulty, settings.geminiVerifyDelay],
   );
 
+  const handleUseLlaveSkipLevel = useCallback(async () => {
+    if (
+      mode !== 'la_llave' ||
+      roundNum < 2 ||
+      llaveStatus !== 'unlocked' ||
+      (!isRoundActive && !awaitingVowels) ||
+      llaveSkipBusy
+    ) {
+      return;
+    }
+
+    setLlaveSkipBusy(true);
+    setLlaveStatus('used');
+    setIsRoundActive(false);
+    setIsPaused(false);
+    setAwaitingVowels(false);
+    soundEngine.stopRoundTrack();
+    soundEngine.play('wildcard');
+    setRevealOptimalSolution(true);
+
+    if (phase === 'cifras' && targetNumber !== null) {
+      const sol = solveCifras(initialNumbers, targetNumber);
+      const scored = scoreCifrasDifference(sol.diff);
+      setLlaveSkipBusy(false);
+      commitRef.current(
+        String(sol.bestValue),
+        scored.points + 5,
+        `Nivel saltado al instante con La Llave · ${scored.label}`,
+        sol.exact,
+      );
+      return;
+    }
+
+    const rack =
+      letrasTiles.length > 0
+        ? letrasTiles.map((t) => t.letter)
+        : dictionaryEngine.generateLetrasRack(4);
+    if (letrasTiles.length === 0) {
+      setLetrasTiles(
+        rack.map((letter, idx) => ({
+          id: `l_${idx}_${letter}`,
+          letter,
+          used: false,
+        })),
+      );
+    }
+
+    const apiRes = await solveRackViaApi(rack);
+    let matches: RackWordMatch[] = [];
+    if (apiRes.ok && apiRes.bestWords.length > 0) {
+      matches = apiRes.bestWords;
+    } else {
+      await dictionaryEngine.ensureLoaded();
+      matches = dictionaryEngine.findValidWordsForRack(rack, 15);
+    }
+    setCachedRackMatches(matches);
+    const best = matches[0];
+    setLlaveSkipBusy(false);
+    commitRef.current(
+      best ? best.word : '-',
+      best ? best.length + 5 : 5,
+      best
+        ? `Nivel saltado al instante con La Llave · Mejor palabra (${best.length} letras)`
+        : 'Nivel saltado al instante con La Llave',
+      Boolean(best && best.length >= 8),
+      { bestWords: matches },
+    );
+  }, [
+    awaitingVowels,
+    initialNumbers,
+    isRoundActive,
+    letrasTiles,
+    llaveSkipBusy,
+    llaveStatus,
+    mode,
+    phase,
+    roundNum,
+    targetNumber,
+  ]);
+
+  const handleSurrenderLlave = useCallback(() => {
+    if (!isLlaveEnigmaPhase || !isRoundActive) return;
+    setIsRoundActive(false);
+    setIsPaused(false);
+    soundEngine.stopRoundTrack();
+    soundEngine.play('error');
+    setLlaveStatus('locked');
+    commitRoundOutcome(
+      '-',
+      0,
+      `No lograste La Llave. La palabra secreta era: ${llaveChallenge?.word ?? '-'}`,
+      false,
+    );
+  }, [commitRoundOutcome, isLlaveEnigmaPhase, isRoundActive, llaveChallenge]);
+
   const handleSubmit = useCallback(
     (fromTimeout = false) => {
       if (!isRoundActive) return;
+
+      if (isLlaveEnigmaPhase && llaveChallenge) {
+        if (fromTimeout) {
+          setIsRoundActive(false);
+          setIsPaused(false);
+          soundEngine.finishRoundTrackNaturally();
+          setLlaveStatus('locked');
+          commitRoundOutcome(
+            '-',
+            0,
+            `Tiempo agotado. La palabra secreta de La Llave era: ${llaveChallenge.word}`,
+            false,
+          );
+          return;
+        }
+
+        const cleanGuess = normalizeWord(llaveGuess).replace(/[^A-ZÑ]/g, '');
+        if (!cleanGuess) {
+          soundEngine.play('error');
+          setLlaveNotice(`Escribe una palabra de ${llaveChallenge.length} letras.`);
+          return;
+        }
+        if (cleanGuess.length !== llaveChallenge.length) {
+          soundEngine.play('error');
+          setLlaveNotice(
+            `La palabra buscada tiene exactamente ${llaveChallenge.length} letras (escribiste ${cleanGuess.length}).`,
+          );
+          return;
+        }
+
+        if (cleanGuess === llaveChallenge.word) {
+          setIsRoundActive(false);
+          setIsPaused(false);
+          soundEngine.stopRoundTrack();
+          soundEngine.play('exact');
+          soundEngine.play('levelUp');
+          setLlaveStatus('unlocked');
+          setLlaveNotice(null);
+          commitRoundOutcome(
+            cleanGuess,
+            20,
+            '¡Enigma resuelto! Has ganado La Llave (1/1): úsala en los siguientes niveles para saltar uno al instante con las respuestas.',
+            true,
+          );
+          return;
+        }
+
+        const nextAttempts = [...llaveAttempts, cleanGuess];
+        setLlaveAttempts(nextAttempts);
+        setLlaveGuess('');
+        if (nextAttempts.length >= 3) {
+          setIsRoundActive(false);
+          setIsPaused(false);
+          soundEngine.stopRoundTrack();
+          soundEngine.play('error');
+          setLlaveStatus('locked');
+          commitRoundOutcome(
+            cleanGuess,
+            0,
+            `Agotaste los 3 intentos. La palabra secreta era: ${llaveChallenge.word}`,
+            false,
+          );
+        } else {
+          soundEngine.play('error');
+          setLlaveNotice(
+            `No es "${cleanGuess}". Te quedan ${3 - nextAttempts.length} intentos.`,
+          );
+        }
+        return;
+      }
 
       if (phase === 'cifras' && !submittedCifrasTile && !fromTimeout) {
         soundEngine.play('error');
@@ -1376,23 +1682,41 @@ export function GameArena({
             : mode === 'duelo_cpu'
               ? settings.cpuDifficulty
               : undefined;
-        void solveRackViaApi(rack, cpuDifficulty).then((res) => {
+        void (async () => {
+          const res = await solveRackViaApi(rack, cpuDifficulty);
+          if (res.ok) {
+            commitRef.current(
+              '-',
+              0,
+              'No formaste ninguna palabra.',
+              false,
+              { bestWords: res.bestWords, cpuPlay: res.cpuPlay },
+            );
+            return;
+          }
+          await dictionaryEngine.ensureLoaded();
+          const localMatches = dictionaryEngine.findValidWordsForRack(rack, 10);
+          const localCpu = cpuDifficulty
+            ? dictionaryEngine.pickCpuLetrasPlay(rack, cpuDifficulty)
+            : undefined;
           commitRef.current(
             '-',
             0,
             'No formaste ninguna palabra.',
             false,
-            res.ok
-              ? { bestWords: res.bestWords, cpuPlay: res.cpuPlay }
-              : undefined,
+            { bestWords: localMatches, cpuPlay: localCpu },
           );
-        });
+        })();
         return;
       }
 
       void runGeminiLetrasVerification(wordDraft, rack);
     },
     [
+      isLlaveEnigmaPhase,
+      llaveChallenge,
+      llaveGuess,
+      llaveAttempts,
       isRoundActive,
       phase,
       targetNumber,
@@ -1716,19 +2040,35 @@ export function GameArena({
             {mode === 'la_llave' && (
               <div className="text-center">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Llaves
+                  La Llave (1 máx.)
                 </div>
-                <div className="flex items-center gap-1 mt-1">
-                  {[0, 1, 2].map((idx) => (
+                <div className="inline-flex items-center gap-1.5 mt-1 px-2.5 py-0.5 rounded-lg bg-slate-900/80 border border-slate-700/80 text-xs font-bold">
+                  {llaveStatus === 'locked' ? (
+                    <Lock className="w-3.5 h-3.5 text-slate-500" />
+                  ) : (
                     <KeyRound
-                      key={idx}
                       className={`w-4 h-4 ${
-                        idx < llavesUnlocked
+                        llaveStatus === 'unlocked'
                           ? 'text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.65)]'
-                          : 'text-slate-700'
+                          : 'text-emerald-400'
                       }`}
                     />
-                  ))}
+                  )}
+                  <span
+                    className={
+                      llaveStatus === 'unlocked'
+                        ? 'text-amber-300'
+                        : llaveStatus === 'used'
+                          ? 'text-emerald-300'
+                          : 'text-slate-400'
+                    }
+                  >
+                    {llaveStatus === 'unlocked'
+                      ? '1 / 1 Lista'
+                      : llaveStatus === 'used'
+                        ? 'Usada'
+                        : '0 / 1'}
+                  </span>
                 </div>
               </div>
             )}
@@ -1830,13 +2170,30 @@ export function GameArena({
           <span aria-hidden="true" className="pointer-events-none absolute bottom-2.5 right-2.5 w-3 h-3 border-b border-r border-cyan-400/55 rounded-br-xs" />
 
           <div className="relative z-10 text-xs font-mono font-bold uppercase tracking-[0.22em] text-cyan-300">
-            {phase === 'cifras' ? 'Prueba de Cifras' : 'Prueba de Letras'}
+            {isLlaveEnigmaPhase
+              ? 'Enigma de La Llave (API)'
+              : phase === 'cifras'
+                ? 'Prueba de Cifras'
+                : 'Prueba de Letras'}
             {mode === 'duelo_local' && isRoundActive
               ? ` · Turno Jugador ${duelTurn}`
               : ''}
           </div>
 
-          {phase === 'cifras' ? (
+          {isLlaveEnigmaPhase ? (
+            <div className="relative z-10 flex flex-col items-center text-center mt-2">
+              <span className="text-xs font-medium text-amber-300 uppercase tracking-wider">
+                Solo hay 1 llave · Letra y definición desde la API
+              </span>
+              <div className="text-2xl sm:text-3xl font-display font-extrabold text-amber-200 mt-1.5">
+                {llaveLoading
+                  ? 'Solicitando palabra secreta a la API…'
+                  : llaveChallenge
+                    ? `Palabra de ${llaveChallenge.length} letras`
+                    : 'Pulsa Comenzar Ronda para obtener La Llave'}
+              </div>
+            </div>
+          ) : phase === 'cifras' ? (
             <div className="relative z-10 flex flex-col items-center text-center mt-2">
               <span className="text-xs font-medium text-slate-400 uppercase tracking-wider">
                 Objetivo a conseguir
@@ -2295,7 +2652,7 @@ export function GameArena({
         )}
 
         {matchFinished && (
-          <div className="py-8 flex flex-col items-center justify-center gap-4 text-center">
+          <div className="py-6 flex flex-col items-center justify-center gap-5 text-center">
             <Sparkles className="w-10 h-10 text-amber-400" />
             <h3 className="text-3xl font-extrabold text-amber-400">
               {mode === 'supervivencia'
@@ -2305,9 +2662,11 @@ export function GameArena({
                     ? '¡Ronda Final Superada!'
                     : 'Fin de la Ronda Final'
                   : mode === 'la_llave'
-                    ? llavesUnlocked >= 3
-                      ? '¡Has abierto La Llave!'
-                      : 'Desafío de La Llave completado'
+                    ? llaveStatus === 'used'
+                      ? '¡Desafío de La Llave superado!'
+                      : llaveStatus === 'unlocked'
+                        ? '¡Completado con La Llave!'
+                        : 'Desafío de La Llave terminado'
                     : '¡Fin de la partida!'}
             </h3>
             {mode === 'duelo_cpu' ||
@@ -2352,8 +2711,14 @@ export function GameArena({
             ) : mode === 'la_llave' ? (
               <div className="text-xl text-slate-200 font-mono tabular-nums space-y-1">
                 <div>
-                  Llaves abiertas:{' '}
-                  <strong className="text-amber-400">{llavesUnlocked} / 3</strong>
+                  Estado de La Llave:{' '}
+                  <strong className="text-amber-400">
+                    {llaveStatus === 'used'
+                      ? 'Conseguida y usada para saltar nivel'
+                      : llaveStatus === 'unlocked'
+                        ? 'Conseguida (1/1)'
+                        : 'No desbloqueada'}
+                  </strong>
                 </div>
                 <div className="text-base text-slate-400">
                   Puntuación final:{' '}
@@ -2378,6 +2743,49 @@ export function GameArena({
                 <strong className="text-amber-400">{p1Score} puntos</strong>
               </div>
             )}
+
+            <div className="w-full max-w-4xl pt-5 mt-1 border-t border-slate-800/90 text-left space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
+                  ¿Siguiente reto? · Modos recomendados
+                </span>
+                <span className="text-xs text-slate-400">
+                  Pulsa cualquiera para jugar al instante
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {recommendedModes.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSwitchToMode(item.id)}
+                      className="text-left rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-cyan-400/60 p-4 flex flex-col justify-between gap-3 transition-colors cursor-pointer group"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-sm font-bold text-white group-hover:text-cyan-200">
+                            <Icon className="w-4 h-4 text-amber-400 shrink-0" />
+                            <span>{item.label}</span>
+                          </span>
+                          <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                            {item.tag}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">
+                          {item.desc}
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-300 group-hover:text-amber-200">
+                        <span>Jugar ahora</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -2406,7 +2814,121 @@ export function GameArena({
           !awaitingVowels &&
           !letrasVerifyState && (
           <>
-            {phase === 'cifras' && cifrasTiles.length > 0 && (
+            {isLlaveEnigmaPhase && (
+              <div className="space-y-5">
+                {llaveLoading ? (
+                  <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
+                    <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
+                    <p className="text-sm font-semibold text-cyan-200">
+                      Consultando a la API una palabra secreta para La Llave…
+                    </p>
+                  </div>
+                ) : llaveChallenge ? (
+                  <div className="bg-slate-950/75 border border-amber-500/40 rounded-2xl p-5 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold uppercase tracking-wider text-amber-300">
+                        <KeyRound className="w-4 h-4" />
+                        <span>Solo {llaveChallenge.length} letras · 1 única llave</span>
+                      </span>
+                      <span className="text-xs font-mono font-semibold text-slate-400">
+                        Intentos usados: {llaveAttempts.length} / 3
+                      </span>
+                    </div>
+
+                    <div className="bg-[#0B152B] border border-cyan-500/35 rounded-xl p-4 space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                        Definición breve
+                      </div>
+                      <p className="text-base sm:text-lg font-medium text-white leading-relaxed">
+                        «{llaveChallenge.definition}»
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {Array.from({ length: llaveChallenge.length }).map((_, idx) => {
+                        const cleanDraft = normalizeWord(llaveGuess).replace(/[^A-ZÑ]/g, '');
+                        const revealedChar =
+                          !isRoundActive && llaveChallenge
+                            ? llaveChallenge.word[idx]
+                            : cleanDraft[idx] ?? '';
+                        return (
+                          <div
+                            key={idx}
+                            className={`w-11 h-12 sm:w-12 sm:h-14 rounded-xl border font-mono font-extrabold text-xl sm:text-2xl flex items-center justify-center ${
+                              llaveStatus === 'unlocked'
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                : revealedChar
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-500'
+                            }`}
+                          >
+                            {revealedChar || '_'}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {isRoundActive && (
+                      <div className="flex flex-col sm:flex-row gap-2.5 max-w-xl mx-auto">
+                        <input
+                          type="text"
+                          value={llaveGuess}
+                          maxLength={llaveChallenge.length}
+                          onChange={(e) => {
+                            setLlaveGuess(
+                              normalizeWord(e.target.value).replace(/[^A-ZÑ]/g, ''),
+                            );
+                            if (llaveNotice) setLlaveNotice(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSubmit(false);
+                            }
+                          }}
+                          placeholder={`Escribe una palabra de ${llaveChallenge.length} letras`}
+                          aria-label="Respuesta del enigma de La Llave"
+                          className="flex-1 min-h-[48px] px-4 rounded-xl bg-slate-900 border border-slate-700 focus:border-amber-400 outline-none font-mono font-bold text-lg uppercase tracking-wider text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSurrenderLlave}
+                          className="min-h-[48px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 whitespace-nowrap cursor-pointer"
+                        >
+                          Revelar y seguir
+                        </button>
+                      </div>
+                    )}
+
+                    {llaveAttempts.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono">
+                        <span className="text-slate-400">Intentos previos:</span>
+                        {llaveAttempts.map((att, idx) => (
+                          <span
+                            key={`${att}_${idx}`}
+                            className="px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200"
+                          >
+                            {att}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {llaveNotice && (
+                      <div className="text-xs font-medium text-amber-200 bg-amber-950/40 border border-amber-500/35 rounded-lg px-3 py-2 text-center">
+                        {llaveNotice}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-sm text-slate-300">
+                    Pulsa <strong className="text-emerald-300">Comenzar ronda</strong> para pedir a la API el enigma de La Llave.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!isLlaveEnigmaPhase && phase === 'cifras' && cifrasTiles.length > 0 && (
               <div className="space-y-5">
                 <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3">
                   {cifrasTiles.map((tile, idx) => {
@@ -2653,7 +3175,7 @@ export function GameArena({
               </div>
             )}
 
-            {phase === 'letras' && letrasTiles.length > 0 && (
+            {!isLlaveEnigmaPhase && phase === 'letras' && letrasTiles.length > 0 && (
               <div className="space-y-5">
                 <div className="flex flex-wrap justify-center gap-2 sm:gap-2.5">
                   {letrasTiles.map((tile, idx) => (
@@ -2778,7 +3300,7 @@ export function GameArena({
             <button
               type="button"
               onClick={startRound}
-              disabled={isRoundActive || awaitingVowels}
+              disabled={isRoundActive || awaitingVowels || llaveLoading}
               className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold text-sm uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4" />
@@ -2796,7 +3318,27 @@ export function GameArena({
             </button>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {mode === 'la_llave' &&
+                roundNum >= 2 &&
+                llaveStatus === 'unlocked' &&
+                (isRoundActive || awaitingVowels) && (
+                  <button
+                    type="button"
+                    disabled={llaveSkipBusy}
+                    onClick={() => void handleUseLlaveSkipLevel()}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[48px] px-4 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-sm whitespace-nowrap transition-colors shadow-[0_0_20px_rgba(251,191,36,0.3)] cursor-pointer"
+                  >
+                    {llaveSkipBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Unlock className="w-4 h-4" />
+                    )}
+                    <span>Usar La Llave · Saltar nivel con respuestas</span>
+                  </button>
+                )}
+
               {isRoundActive &&
+                !isLlaveEnigmaPhase &&
                 settings.allowHintsWildcard &&
                 mode !== 'gran_experto' && (
                   <button
@@ -2816,7 +3358,7 @@ export function GameArena({
                 className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold text-sm uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer"
               >
                 <Check className="w-4 h-4" />
-                <span>Enviar respuestas</span>
+                <span>{isLlaveEnigmaPhase ? 'Probar palabra' : 'Enviar respuestas'}</span>
               </button>
             </div>
           </div>
@@ -2965,7 +3507,19 @@ export function GameArena({
             </div>
 
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
-              {!settings.showBestPossibleSpoiler && !revealOptimalSolution ? (
+              {isLlaveEnigmaPhase ? (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                    Enigma de La Llave ({llaveChallenge?.length ?? 0} letras)
+                  </div>
+                  <p className="text-sm text-slate-200">
+                    <strong className="font-mono text-cyan-300 mr-1.5">
+                      {llaveChallenge?.word ?? '-'}:
+                    </strong>
+                    <span>{llaveChallenge?.definition ?? ''}</span>
+                  </p>
+                </div>
+              ) : !settings.showBestPossibleSpoiler && !revealOptimalSolution ? (
                 <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center gap-3 py-4">
                   <p className="text-xs text-slate-400 max-w-xs">
                     La solución óptima está oculta según tus ajustes para evitar spoilers.

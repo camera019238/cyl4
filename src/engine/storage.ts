@@ -19,6 +19,7 @@ export type StudioThemeId = 'tv_azul' | 'galaxia_oro' | 'esmeralda' | 'carmesi';
 
 export type GlassBlurLevel = 'none' | 'soft' | 'full';
 export type UiFontScale = 'normal' | 'large' | 'xl';
+export type CpuEfficiencyProfile = 'balanced' | 'chromebook' | 'ultra_eco';
 
 export interface AppSettings {
   timeLimit: number;
@@ -70,6 +71,11 @@ export interface AppSettings {
   verboseConsoleLogging: boolean;
   bypassTimerInSoloTest: boolean;
   forceGeminiApiCheck: boolean;
+  cpuEfficiencyProfile: CpuEfficiencyProfile;
+  disableBackgroundVideo: boolean;
+  disableHeavyShadows: boolean;
+  throttleTimersAndUi: boolean;
+  limitFloatingReactions: boolean;
 }
 
 export interface RoundHistoryEntry {
@@ -316,6 +322,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   verboseConsoleLogging: true,
   bypassTimerInSoloTest: false,
   forceGeminiApiCheck: false,
+  cpuEfficiencyProfile: 'balanced',
+  disableBackgroundVideo: false,
+  disableHeavyShadows: false,
+  throttleTimersAndUi: false,
+  limitFloatingReactions: false,
 };
 
 export const DEFAULT_CHALLENGES: ChallengeStats = {

@@ -53,7 +53,7 @@ export async function onRequestPost(context: { request: Request }): Promise<Resp
       multiplayerWins: 0,
     };
 
-    const token = `cf_jwt_${uid}_${Date.now()}`;
+    const token = `cf_tok::${uid}::${Date.now()}`;
     return Response.json(
       { ok: true, token, profile },
       { status: 200, headers: { 'Cache-Control': 'no-store' } },
@@ -70,7 +70,7 @@ export async function onRequestOptions(): Promise<Response> {
     headers: {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-User-Uid',
     },
   });
 }

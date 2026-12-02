@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { FastForward, Play, Volume2 } from 'lucide-react';
 
+import { soundEngine } from '../engine/sound';
+
 interface IntroSplashProps {
   volume: number;
   soundEnabled: boolean;
+  disableVideo?: boolean;
   onFinish: () => void;
 }
 
@@ -12,6 +15,7 @@ const VIDEO_SRC = './assets/aistudio/cabecera.mp4';
 
 export function IntroSplash({
   volume,
+  disableVideo = false,
   onFinish,
 }: IntroSplashProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -124,10 +128,17 @@ export function IntroSplash({
   }, [autoplayBlocked, handleUnmuteVideo, mutedFallback]);
 
   useEffect(() => {
+    if (disableVideo) {
+      soundEngine.playCabecera(false);
+      const id = window.setTimeout(() => {
+        triggerHideAndEnter();
+      }, 2200);
+      return () => window.clearTimeout(id);
+    }
     void startPlayback(true);
     // Start once on splash mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [disableVideo]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -150,41 +161,43 @@ export function IntroSplash({
       exit={{ opacity: 0, transition: { duration: 0.46, ease: [0.22, 1, 0.36, 1] } }}
       className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center p-6 overflow-hidden select-none"
     >
-      {/* Fullscreen cabecera.mp4 video with audio always enabled */}
-      <video
-        ref={videoRef}
-        src={VIDEO_SRC}
-        playsInline
-        preload="auto"
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) {
-            setDuration(d);
-          }
-        }}
-        onTimeUpdate={(e) => {
-          const el = e.currentTarget;
-          if (Number.isFinite(el.duration) && el.duration > 0) {
-            setProgress(Math.min(1, el.currentTime / el.duration));
-          }
-        }}
-        onPlay={() => {
-          setIsPlaying(true);
-          setAutoplayBlocked(false);
-        }}
-        onEnded={() => {
-          setProgress(1);
-          setIsPlaying(false);
-          triggerHideAndEnter();
-        }}
-        onError={() => {
-          setIsPlaying(false);
-          setAutoplayBlocked(true);
-        }}
-        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${
-          hidingText ? 'opacity-0' : 'opacity-100'
-        }`}
-      />
+      {/* Fullscreen cabecera.mp4 video unless disabled for Chromebook CPU efficiency */}
+      {!disableVideo && (
+        <video
+          ref={videoRef}
+          src={VIDEO_SRC}
+          playsInline
+          preload="auto"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) {
+              setDuration(d);
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              setProgress(Math.min(1, el.currentTime / el.duration));
+            }
+          }}
+          onPlay={() => {
+            setIsPlaying(true);
+            setAutoplayBlocked(false);
+          }}
+          onEnded={() => {
+            setProgress(1);
+            setIsPlaying(false);
+            triggerHideAndEnter();
+          }}
+          onError={() => {
+            setIsPlaying(false);
+            setAutoplayBlocked(true);
+          }}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${
+            hidingText ? 'opacity-0' : 'opacity-100'
+          }`}
+        />
+      )}
 
       {/* Subtle readability vignette over the video */}
       <div
@@ -259,7 +272,7 @@ export function IntroSplash({
                 CYL2: <span className="text-amber-400">Tu juego favorito</span>
               </h1>
               <p className="text-[11px] sm:text-xs font-mono uppercase tracking-[0.26em] text-cyan-300/95">
-                Cifras y Letras · Edición Plató
+                Cifras y Letras: Plató v4
               </p>
             </div>
 

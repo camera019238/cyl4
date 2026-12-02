@@ -59,11 +59,16 @@ export function usePWAInstall() {
   const promptInstall = async (): Promise<boolean> => {
     const activePrompt = deferredPrompt ?? window.__deferredPwaPrompt ?? null;
     if (!activePrompt) return false;
-    await activePrompt.prompt();
-    const { outcome } = await activePrompt.userChoice;
-    window.__deferredPwaPrompt = null;
-    setDeferredPrompt(null);
-    return outcome === 'accepted';
+    try {
+      await activePrompt.prompt();
+      const { outcome } = await activePrompt.userChoice;
+      return outcome === 'accepted';
+    } catch {
+      return false;
+    } finally {
+      window.__deferredPwaPrompt = null;
+      setDeferredPrompt(null);
+    }
   };
 
   return {

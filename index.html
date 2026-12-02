@@ -3,9 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Cifras y Letras TV</title>
+    <title>Cifras y Letras: Plató v4</title>
     <meta name="description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
-    <meta property="og:title" content="Cifras y Letras TV" />
+    <meta property="og:title" content="Cifras y Letras: Plató v4" />
     <meta property="og:description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -13,9 +13,9 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CifrasLetras" />
+    <meta name="apple-mobile-web-app-title" content="Plató v4" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" href="/icon.ico" sizes="any" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -28,6 +28,12 @@
         -ms-user-select: none !important;
         -webkit-touch-callout: none !important;
       }
+      input, textarea, select, [contenteditable="true"] {
+        user-select: text !important;
+        -webkit-user-select: text !important;
+        -moz-user-select: text !important;
+        -ms-user-select: text !important;
+      }
     </style>
   </head>
   <body class="bg-[#070D19] text-slate-100 antialiased select-none">
@@ -37,7 +43,7 @@
         style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:#070D19;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif"
       >
         <div style="font-weight:800;font-size:20px;letter-spacing:-0.02em;color:#ffffff">
-          Cifras y Letras TV
+          Cifras y Letras: Plató v4
         </div>
         <div id="app-boot-status" style="font-size:13px;color:#94a3b8;max-width:420px;line-height:1.5">
           Cargando plató…
@@ -47,6 +53,16 @@
     <script>
       (function () {
         document.addEventListener('selectstart', function (e) {
+          var target = e.target;
+          if (
+            target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.tagName === 'SELECT' ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
           e.preventDefault();
         });
 

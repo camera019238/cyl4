@@ -149,3 +149,71 @@ export async function solveRackViaApi(
     };
   }
 }
+
+export interface LlaveWordChallenge {
+  word: string;
+  length: number;
+  definition: string;
+}
+
+export type LlaveWordApiResponse =
+  | ({ ok: true } & LlaveWordChallenge)
+  | { ok: false; error: string };
+
+export async function fetchLlaveWordViaApi(
+  excludeWords: string[] = [],
+): Promise<LlaveWordApiResponse> {
+  try {
+    const resp = await fetch('/api/llave-word', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ excludeWords }),
+    });
+
+    const contentType = (resp.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('json')) {
+      return {
+        ok: false,
+        error:
+          'La ruta /api/llave-word no devolvió JSON. Verifica el servidor API.',
+      };
+    }
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      word?: string;
+      length?: number;
+      definition?: string;
+      error?: string;
+    };
+
+    if (
+      !resp.ok ||
+      typeof data.word !== 'string' ||
+      typeof data.definition !== 'string'
+    ) {
+      return {
+        ok: false,
+        error:
+          data.error ??
+          'No se pudo obtener la palabra de La Llave desde la API de Gemini.',
+      };
+    }
+
+    const cleanWord = data.word.trim().toUpperCase();
+    return {
+      ok: true,
+      word: cleanWord,
+      length:
+        typeof data.length === 'number' && data.length > 0
+          ? data.length
+          : cleanWord.length,
+      definition: data.definition.trim(),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Error de red al conectar con /api/llave-word.',
+    };
+  }
+}
+

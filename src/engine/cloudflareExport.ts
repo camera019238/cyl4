@@ -236,24 +236,24 @@ export async function exportCloudflarePagesZip(): Promise<{
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Cifras y Letras TV</title>
+    <title>Cifras y Letras: Plató v4</title>
     <meta name="description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
-    <meta property="og:title" content="Cifras y Letras TV" />
+    <meta property="og:title" content="Cifras y Letras: Plató v4" />
     <meta property="og:description" content="Concurso interactivo de Cifras y Letras con diccionario español completo, solucionador paso a paso, duelo contra la máquina, reto diario y soporte PWA offline." />
     <meta property="og:type" content="website" />
     <meta name="theme-color" content="#070D19" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CifrasLetras" />
+    <meta name="apple-mobile-web-app-title" content="Plató v4" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" href="/icon.ico" sizes="any" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <style>html,body,*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important;-moz-user-select:none!important;-ms-user-select:none!important;-webkit-touch-callout:none!important;}</style>
+    <style>html,body,*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important;-moz-user-select:none!important;-ms-user-select:none!important;-webkit-touch-callout:none!important;}input,textarea,select,[contenteditable="true"]{user-select:text!important;-webkit-user-select:text!important;-moz-user-select:text!important;-ms-user-select:text!important;}</style>
     <link rel="stylesheet" crossorigin href="/assets/app.css" />
     <script type="module" crossorigin src="/assets/app.js"><\/script>
   </head>
@@ -266,8 +266,8 @@ export async function exportCloudflarePagesZip(): Promise<{
   const manifestJson = JSON.stringify(
     {
       id: '/',
-      name: 'Cifras y Letras TV',
-      short_name: 'CifrasLetras',
+      name: 'Cifras y Letras: Plató v4',
+      short_name: 'Plató v4',
       description:
         'Concurso de Cifras y Letras con diccionario español, solucionador paso a paso, duelo CPU y modo offline.',
       start_url: '/',
@@ -318,6 +318,7 @@ export async function exportCloudflarePagesZip(): Promise<{
     '/assets/aistudio/Csound_66055636.mp3',
     '/assets/aistudio/button-gong_26dfc93d.mp3',
     '/assets/aistudio/infinite-loop_8ae8f147.mp3',
+    '/assets/aistudio/cabecera_ff7ddcd8.mp3',
     '/manifest.webmanifest',
     '/icon.svg',
     '/pwa-192x192.png',
@@ -922,6 +923,110 @@ export async function onRequestPost(context: {
 }
 `;
 
+  const pagesLlaveWordFn = `function normalizeSpanishWord(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[ÁÀÄÂ]/g, 'A')
+    .replace(/[ÉÈËÊ]/g, 'E')
+    .replace(/[ÍÌÏÎ]/g, 'I')
+    .replace(/[ÓÒÖÔ]/g, 'O')
+    .replace(/[ÚÙÜÛ]/g, 'U');
+}
+
+export async function onRequestPost(context: {
+  request: Request;
+  env: { GEMINI_API_KEY?: string };
+}): Promise<Response> {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as {
+      excludeWords?: unknown;
+    };
+    const excludeWords = Array.isArray(body.excludeWords)
+      ? body.excludeWords
+          .filter((item): item is string => typeof item === 'string')
+          .map((w) => normalizeSpanishWord(w).replace(/[^A-ZÑ]/g, ''))
+          .filter(Boolean)
+          .slice(0, 20)
+      : [];
+    const apiKey = context.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return Response.json(
+        { error: 'Falta GEMINI_API_KEY en Cloudflare Pages (Settings > Environment variables).' },
+        { status: 503 },
+      );
+    }
+    const excludedStr = excludeWords.length > 0 ? ' Evita repetir estas palabras: [' + excludeWords.slice(0, 12).join(', ') + '].' : '';
+    let lastErr = '';
+    for (const model of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+      const resp = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build',
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [
+                {
+                  text: 'Eres el director de pruebas de "La Llave" en Cifras y Letras España. Devuelve únicamente JSON con { "word": string, "definition": string }. "word" debe ser una sola palabra española real de 6 a 9 letras en mayúsculas (solo A-Z y Ñ, sin tildes). "definition" debe ser una definición breve en español (6-14 palabras) sin incluir la propia palabra.',
+                },
+              ],
+            },
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'Propón UNA palabra española clásica de concurso (entre 6 y 9 letras, sustantivo común, adjetivo o verbo en infinitivo RAE) con su definición breve sin revelar la palabra.' + excludedStr,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: 'OBJECT',
+                properties: {
+                  word: { type: 'STRING' },
+                  definition: { type: 'STRING' },
+                },
+                required: ['word', 'definition'],
+              },
+              thinkingConfig: { thinkingLevel: model === 'gemini-3.1-flash-lite' ? 'MINIMAL' : 'LOW' },
+            },
+          }),
+        },
+      );
+      if (!resp.ok) {
+        lastErr = 'HTTP ' + resp.status;
+        continue;
+      }
+      const data = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const raw = (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as { word?: unknown; definition?: unknown };
+      const normalized = typeof parsed.word === 'string' ? normalizeSpanishWord(parsed.word).replace(/[^A-ZÑ]/g, '') : '';
+      if (normalized.length < 5 || normalized.length > 10) {
+        return Response.json({ error: 'La API devolvió una palabra con longitud no válida.' }, { status: 502 });
+      }
+      let definition = typeof parsed.definition === 'string' && parsed.definition.trim() ? parsed.definition.trim() : 'Palabra española recogida en el diccionario oficial.';
+      const escapedWord = normalized.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+      definition = definition.replace(new RegExp(escapedWord, 'gi'), '_____').slice(0, 140);
+      return Response.json({ ok: true, word: normalized, length: normalized.length, definition }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    return Response.json({ error: lastErr || 'Error consultando Gemini.' }, { status: 502 });
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : 'Error interno.' }, { status: 500 });
+  }
+}
+`;
+
   const pagesAuthRegisterFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
   try {
     const body = (await context.request.json().catch(() => ({}))) as { displayName?: string; email?: string; password?: string };
@@ -941,8 +1046,8 @@ export async function onRequestPost(context: {
       longestWord: '',
       multiplayerWins: 0,
     };
-    return Response.json({ ok: true, token: 'cf_' + uid + '_' + Date.now(), profile }, { status: 201 });
-  } catch (err) {
+    return Response.json({ ok: true, token: 'cf_tok::' + uid + '::' + Date.now(), profile }, { status: 201 });
+  } catch {
     return Response.json({ error: 'Error al registrar.' }, { status: 500 });
   }
 }
@@ -956,7 +1061,7 @@ export async function onRequestPost(context: {
     const uid = 'usr_cf_' + email.replace(/[^a-z0-9]/g, '_').slice(0, 16);
     return Response.json({
       ok: true,
-      token: 'cf_' + uid + '_' + Date.now(),
+      token: 'cf_tok::' + uid + '::' + Date.now(),
       profile: {
         uid,
         displayName: fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1),
@@ -984,7 +1089,7 @@ export async function onRequestPost(context: {
     const uid = 'usr_qck_' + crypto.randomUUID().slice(0, 10);
     return Response.json({
       ok: true,
-      token: 'cf_qck_' + uid + '_' + Date.now(),
+      token: 'cf_tok::' + uid + '::' + Date.now(),
       profile: {
         uid,
         displayName,
@@ -1005,99 +1110,302 @@ export async function onRequestPost(context: {
 }
 `;
 
+  const pagesAuthGoogleFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as { idToken?: string; accessToken?: string };
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+    if (!idToken && !accessToken) return Response.json({ error: 'Token requerido.' }, { status: 400 });
+    let verifiedUid = '';
+    let verifiedEmail = '';
+    let verifiedName = '';
+    let verifiedPhoto = '';
+    if (accessToken) {
+      const pRes = await fetch('https://people.googleapis.com/v1/people/me?personFields=names,photos,emailAddresses', { headers: { Authorization: 'Bearer ' + accessToken } });
+      if (pRes.ok) {
+        const pData = await pRes.json() as any;
+        if (pData.names?.[0]?.displayName) verifiedName = pData.names[0].displayName.trim();
+        if (pData.photos?.[0]?.url) verifiedPhoto = pData.photos[0].url.trim();
+        if (pData.emailAddresses?.[0]?.value) verifiedEmail = pData.emailAddresses[0].value.trim().toLowerCase();
+        if (pData.resourceName) verifiedUid = 'ggl_' + pData.resourceName.replace(/^people\\//, '');
+      }
+    }
+    if (!verifiedUid && idToken) {
+      const parts = idToken.split('.');
+      if (parts.length === 3) {
+        try {
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+          const p = JSON.parse(atob(padded)) as any;
+          const sub = p.user_id || p.sub;
+          if (sub) {
+            verifiedUid = 'ggl_' + sub;
+            verifiedEmail = (p.email || verifiedEmail || '').trim().toLowerCase();
+            verifiedName = (p.name || verifiedName || '').trim();
+            verifiedPhoto = (p.picture || verifiedPhoto || '').trim();
+          }
+        } catch {}
+      }
+    }
+    if (!verifiedUid) return Response.json({ error: 'No se pudo validar la sesión de Google.' }, { status: 401 });
+    return Response.json({
+      ok: true,
+      token: 'cf_tok::' + verifiedUid + '::' + Date.now(),
+      profile: {
+        uid: verifiedUid,
+        displayName: (verifiedName || (verifiedEmail ? verifiedEmail.split('@')[0] : '') || 'Concursante').slice(0, 40),
+        email: verifiedEmail.slice(0, 160),
+        photoURL: verifiedPhoto || undefined,
+        provider: 'google',
+        avatarColor: 'cyan',
+        totalPoints: 0,
+        roundsPlayed: 0,
+        gamesPlayed: 0,
+        exactCifrasCount: 0,
+        longestWord: '',
+        multiplayerWins: 0,
+      },
+    });
+  } catch {
+    return Response.json({ error: 'Error validando Google.' }, { status: 500 });
+  }
+}
+`;
+
   const pagesAuthProfileFn = `export async function onRequestPatch(context: { request: Request }): Promise<Response> {
+  const auth = context.request.headers.get('Authorization') || '';
+  const token = auth.replace(/^Bearer\\s+/i, '').trim();
+  if (!token) return Response.json({ error: 'Sesión no autorizada.' }, { status: 401 });
+  const hdrUid = (context.request.headers.get('X-User-Uid') || '').trim();
+  const uid = /^[a-zA-Z0-9_-]{3,80}$/.test(hdrUid) ? hdrUid : (token.startsWith('cf_tok::') ? token.split('::')[1] : 'usr_cf_active');
   const body = (await context.request.json().catch(() => ({}))) as Record<string, unknown>;
   return Response.json({
     ok: true,
     profile: {
-      uid: 'usr_cf_active',
-      displayName: 'Concursante',
-      email: 'concursante@cl.tv',
-      provider: 'email',
-      avatarColor: 'cyan',
-      totalPoints: 0,
-      roundsPlayed: 0,
-      gamesPlayed: 0,
-      exactCifrasCount: 0,
-      longestWord: '',
-      multiplayerWins: 0,
-      ...body,
+      uid,
+      displayName: typeof body.displayName === 'string' ? body.displayName.slice(0, 40) : 'Concursante',
+      email: '',
+      provider: uid.startsWith('ggl_') ? 'google' : uid.startsWith('usr_qck_') ? 'quick' : 'email',
+      avatarColor: typeof body.avatarColor === 'string' ? body.avatarColor : 'cyan',
+      totalPoints: typeof body.totalPoints === 'number' ? Math.max(0, Math.round(body.totalPoints)) : 0,
+      roundsPlayed: typeof body.roundsPlayed === 'number' ? Math.max(0, Math.round(body.roundsPlayed)) : 0,
+      gamesPlayed: typeof body.gamesPlayed === 'number' ? Math.max(0, Math.round(body.gamesPlayed)) : 0,
+      exactCifrasCount: typeof body.exactCifrasCount === 'number' ? Math.max(0, Math.round(body.exactCifrasCount)) : 0,
+      longestWord: typeof body.longestWord === 'string' ? body.longestWord.trim().toUpperCase().replace(/[^A-ZÑ]/g, '').slice(0, 24) : '',
+      multiplayerWins: body.incrementMultiplayerWin === true ? 1 : 0,
     },
   });
 }
 `;
 
   const pagesMultiplayerCatchallFn = `const edgeRooms: Record<string, any> = {};
+const ALLOWED_EMOJIS = new Set(['👏', '🔥', '💡', '🔔', '🎉', '⚡', '🎯', '🏆', '😱', '🤯', '😂', '🥁']);
+function normWord(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[ÁÀÄÂ]/g, 'A').replace(/[ÉÈËÊ]/g, 'E').replace(/[ÍÌÏÎ]/g, 'I').replace(/[ÓÒÖÔ]/g, 'O').replace(/[ÚÙÜÛ]/g, 'U');
+}
+function resolvePhase(formatMode: string, roundIndex: number): 'cifras' | 'letras' {
+  if (formatMode === 'cifras') return 'cifras';
+  if (formatMode === 'letras') return 'letras';
+  return roundIndex % 2 === 0 ? 'cifras' : 'letras';
+}
+function resolveCallerUid(request: Request): string {
+  const hdrUid = (request.headers.get('X-User-Uid') || '').trim();
+  if (/^[a-zA-Z0-9_-]{3,80}$/.test(hdrUid)) return hdrUid;
+  const tok = (request.headers.get('Authorization') || '').replace(/^Bearer\\s+/i, '').trim();
+  if (tok.startsWith('cf_tok::') && tok.split('::')[1]) return tok.split('::')[1];
+  return tok ? 'usr_' + tok.slice(0, 16) : '';
+}
+function snapFor(stored: any, uid: string) {
+  const now = Date.now();
+  const players = Object.values(stored.players).sort((a: any, b: any) => b.score - a.score || b.streak - a.streak);
+  const mySubmission = stored.submissions[stored.room.roundIndex + '_' + uid] || null;
+  const roundSubs = Object.values(stored.submissions).filter((s: any) => s.roundIndex === stored.room.roundIndex);
+  const hostSubmissions = stored.room.hostUid === uid ? roundSubs : [];
+  const answeredUids = roundSubs.map((s: any) => s.uid);
+  const reactions = (stored.room.reactions || []).filter((r: any) => now - r.timestampMs < 20000);
+  return { serverNowMs: now, room: { ...stored.room, reactions }, players, mySubmission, hostSubmissions, answeredUids };
+}
 export async function onRequest(context: { request: Request }): Promise<Response> {
   const { request } = context;
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
   if (method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' } });
+    return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-User-Uid' } });
   }
-  const auth = request.headers.get('Authorization') || '';
-  const callerUid = 'usr_' + (auth ? auth.slice(0, 12) : Date.now().toString(36));
+  const callerUid = resolveCallerUid(request);
+  if (!callerUid) return Response.json({ error: 'Sesión no autorizada.' }, { status: 401 });
+  if (method === 'GET' && url.pathname === '/api/multiplayer/rooms') {
+    const cutoff = Date.now() - 7200000;
+    const rooms = Object.values(edgeRooms)
+      .filter((s: any) => s.room.isPublic && s.room.status !== 'finished' && (s.updatedAt || 0) >= cutoff && Object.keys(s.players).length > 0)
+      .sort((a: any, b: any) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 20)
+      .map((s: any) => ({ roomPin: s.room.roomPin, title: s.room.title, hostName: s.room.hostName, status: s.room.status, formatMode: s.room.formatMode, teamMode: s.room.teamMode, doubleFinalRound: s.room.doubleFinalRound, playerCount: Object.keys(s.players).length, roundIndex: s.room.roundIndex, totalRounds: s.room.totalRounds, updatedAt: s.updatedAt }));
+    return Response.json({ rooms, serverNowMs: Date.now() });
+  }
   if (method === 'POST' && url.pathname === '/api/multiplayer/rooms') {
     const body = (await request.json().catch(() => ({}))) as any;
     const pin = String(Math.floor(100000 + Math.random() * 900000));
-    const room = { roomPin: pin, hostUid: callerUid, hostName: body.hostName || 'Anfitrión', title: body.title || 'Plató', status: 'lobby', totalRounds: body.totalRounds || 6, roundIndex: 0, roundPhase: 'cifras', cifrasSeconds: body.cifrasSeconds || 40, letrasSeconds: body.letrasSeconds || 30, roundStartedAtMs: 0, roundEndsAtMs: 0, target: 0, numbers: [], letters: [], bestPossible: '' };
-    const player = { uid: callerUid, roomPin: pin, hostUid: callerUid, displayName: body.hostName || 'Anfitrión', avatarColor: body.avatarColor || 'cyan', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0 };
-    edgeRooms[pin] = { room, players: { [callerUid]: player }, submissions: {} };
-    return Response.json({ ok: true, roomPin: pin, room, players: [player], mySubmission: null, hostSubmissions: [] }, { status: 201 });
+    const formatMode = body.formatMode === 'cifras' || body.formatMode === 'letras' ? body.formatMode : 'alterno';
+    const now = Date.now();
+    const room = { roomPin: pin, hostUid: callerUid, hostName: body.hostName || 'Anfitrión', title: body.title || 'Plató', status: 'lobby', totalRounds: body.totalRounds || 6, roundIndex: 0, roundPhase: resolvePhase(formatMode, 0), cifrasSeconds: body.cifrasSeconds || 40, letrasSeconds: body.letrasSeconds || 30, roundStartedAtMs: 0, roundEndsAtMs: 0, target: 0, numbers: [], letters: [], bestPossible: '', isPublic: body.isPublic !== false, formatMode, teamMode: body.teamMode === true, speedBonusEnabled: body.speedBonusEnabled !== false, doubleFinalRound: body.doubleFinalRound === true, extensionsUsed: 0, chat: [{ id: 'sys_' + now, uid: 'system', displayName: 'Plató TV', avatarColor: 'amber', text: (body.hostName || 'Anfitrión') + ' ha abierto el plató (' + pin + ').', timestampMs: now, system: true }], reactions: [], roundHistory: [] };
+    const player = { uid: callerUid, roomPin: pin, hostUid: callerUid, displayName: body.hostName || 'Anfitrión', avatarColor: body.avatarColor || 'cyan', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0, ready: true, team: 'A', lastSeenAtMs: now, exactCount: 0, bestWord: '' };
+    edgeRooms[pin] = { room, players: { [callerUid]: player }, submissions: {}, updatedAt: now };
+    return Response.json({ ok: true, roomPin: pin, ...snapFor(edgeRooms[pin], callerUid) }, { status: 201 });
   }
   const match = url.pathname.match(/^\\/api\\/multiplayer\\/rooms\\/([0-9]{6})(\\/.*)?$/);
   if (!match) return Response.json({ error: 'Ruta no encontrada' }, { status: 404 });
   const pin = match[1];
   const sub = match[2] || '';
-  let stored = edgeRooms[pin];
-  if (!stored) {
-    const room = { roomPin: pin, hostUid: callerUid, hostName: 'Anfitrión', title: 'Sala ' + pin, status: 'lobby', totalRounds: 6, roundIndex: 0, roundPhase: 'cifras', cifrasSeconds: 40, letrasSeconds: 30, roundStartedAtMs: 0, roundEndsAtMs: 0, target: 0, numbers: [], letters: [], bestPossible: '' };
-    stored = { room, players: {}, submissions: {} };
-    edgeRooms[pin] = stored;
-  }
+  const stored = edgeRooms[pin];
+  if (!stored) return Response.json({ error: 'No existe ninguna sala activa con el PIN ' + pin + '.' }, { status: 404 });
   if (method === 'POST' && sub === '/join') {
     const body = (await request.json().catch(() => ({}))) as any;
-    const p = { uid: callerUid, roomPin: pin, hostUid: stored.room.hostUid, displayName: body.displayName || 'Concursante', avatarColor: body.avatarColor || 'amber', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0 };
-    stored.players[callerUid] = p;
-    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+    const now = Date.now();
+    if (!stored.players[callerUid]) {
+      const list = Object.values(stored.players) as any[];
+      const team = list.filter((p) => p.team !== 'B').length <= list.filter((p) => p.team === 'B').length ? 'A' : 'B';
+      stored.players[callerUid] = { uid: callerUid, roomPin: pin, hostUid: stored.room.hostUid, displayName: body.displayName || 'Concursante', avatarColor: body.avatarColor || 'amber', score: 0, lastRoundPoints: 0, lastRoundAnswer: '', lastRoundDetail: '', lastSubmittedRound: -1, streak: 0, ready: false, team, lastSeenAtMs: now, exactCount: 0, bestWord: '' };
+      stored.room.chat = [...(stored.room.chat || []), { id: 'sys_' + now, uid: 'system', displayName: 'Plató TV', avatarColor: 'amber', text: (body.displayName || 'Concursante') + ' se ha unido al plató.', timestampMs: now, system: true }].slice(-40);
+    }
+    stored.updatedAt = now;
+    return Response.json(snapFor(stored, callerUid));
+  }
+  if (method === 'DELETE' && sub === '/leave') {
+    delete stored.players[callerUid];
+    stored.updatedAt = Date.now();
+    return Response.json({ ok: true });
+  }
+  const kickMatch = sub.match(/^\\/players\\/([^/]+)$/);
+  if (method === 'DELETE' && kickMatch) {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión.' }, { status: 403 });
+    const targetUid = decodeURIComponent(kickMatch[1]);
+    if (targetUid !== stored.room.hostUid) delete stored.players[targetUid];
+    stored.updatedAt = Date.now();
+    return Response.json(snapFor(stored, callerUid));
+  }
+  if (method === 'POST' && sub === '/ready') {
+    const p = stored.players[callerUid];
+    if (!p) return Response.json({ error: 'No perteneces a esta sala.' }, { status: 403 });
+    const body = (await request.json().catch(() => ({}))) as any;
+    if (typeof body.ready === 'boolean') p.ready = body.ready;
+    if ((body.team === 'A' || body.team === 'B') && stored.room.status === 'lobby') p.team = body.team;
+    stored.updatedAt = Date.now();
+    return Response.json(snapFor(stored, callerUid));
+  }
+  if (method === 'POST' && sub === '/chat') {
+    const p = stored.players[callerUid];
+    if (!p) return Response.json({ error: 'No perteneces a esta sala.' }, { status: 403 });
+    const body = (await request.json().catch(() => ({}))) as any;
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 160) : '';
+    if (!text) return Response.json({ error: 'Mensaje vacío.' }, { status: 400 });
+    const now = Date.now();
+    stored.room.chat = [...(stored.room.chat || []), { id: 'msg_' + now, uid: p.uid, displayName: p.displayName, avatarColor: p.avatarColor, text, timestampMs: now }].slice(-40);
+    stored.updatedAt = now;
+    return Response.json({ ok: true });
+  }
+  if (method === 'POST' && sub === '/reaction') {
+    const p = stored.players[callerUid];
+    if (!p) return Response.json({ error: 'No perteneces a esta sala.' }, { status: 403 });
+    const body = (await request.json().catch(() => ({}))) as any;
+    const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
+    if (!ALLOWED_EMOJIS.has(emoji)) return Response.json({ error: 'Reacción no permitida.' }, { status: 400 });
+    const now = Date.now();
+    stored.room.reactions = [...(stored.room.reactions || []).filter((r: any) => now - r.timestampMs < 20000), { id: 'rx_' + now, uid: p.uid, displayName: p.displayName, emoji, soundCue: body.soundCue, timestampMs: now }].slice(-18);
+    stored.updatedAt = now;
+    return Response.json({ ok: true });
   }
   if (method === 'GET' && (sub === '/state' || sub === '')) {
-    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: stored.submissions[stored.room.roundIndex + '_' + callerUid] || null, hostSubmissions: [] });
+    return Response.json(snapFor(stored, callerUid));
   }
   if (method === 'GET' && sub === '/stream') {
-    return new Response('event: state\\ndata: ' + JSON.stringify({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] }) + '\\n\\n', { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' } });
+    return new Response('event: state\\ndata: ' + JSON.stringify(snapFor(stored, callerUid)) + '\\n\\n', { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' } });
   }
   if (method === 'POST' && sub === '/start-round') {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión puede iniciar.' }, { status: 403 });
     const body = (await request.json().catch(() => ({}))) as any;
+    const ri = body.roundIndex || 0;
+    const phase = resolvePhase(stored.room.formatMode || 'alterno', ri);
+    const dur = (phase === 'cifras' ? stored.room.cifrasSeconds : stored.room.letrasSeconds) * 1000;
+    const now = Date.now();
     stored.room.status = 'playing';
-    stored.room.roundIndex = body.roundIndex || 0;
-    stored.room.roundPhase = (body.roundIndex || 0) % 2 === 0 ? 'cifras' : 'letras';
+    stored.room.roundIndex = ri;
+    stored.room.roundPhase = phase;
     stored.room.target = body.target || 500;
     stored.room.numbers = body.numbers || [];
     stored.room.letters = body.letters || [];
-    stored.room.roundStartedAtMs = Date.now();
-    stored.room.roundEndsAtMs = Date.now() + 40000;
-    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+    stored.room.bestPossible = '';
+    stored.room.extensionsUsed = 0;
+    stored.room.roundStartedAtMs = now;
+    stored.room.roundEndsAtMs = now + dur;
+    stored.updatedAt = now;
+    return Response.json(snapFor(stored, callerUid));
+  }
+  if (method === 'POST' && sub === '/timer') {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión.' }, { status: 403 });
+    if ((stored.room.extensionsUsed || 0) >= 2) return Response.json({ error: 'Límite de prórrogas alcanzado.' }, { status: 400 });
+    stored.room.extensionsUsed = (stored.room.extensionsUsed || 0) + 1;
+    stored.room.roundEndsAtMs = Math.max(Date.now(), stored.room.roundEndsAtMs) + 15000;
+    stored.updatedAt = Date.now();
+    return Response.json(snapFor(stored, callerUid));
   }
   if (method === 'POST' && sub === '/submit') {
     const body = (await request.json().catch(() => ({}))) as any;
     const s = { uid: callerUid, roomPin: pin, hostUid: stored.room.hostUid, roundIndex: stored.room.roundIndex, phase: stored.room.roundPhase, answer: body.answer || '', numericValue: body.numericValue || 0, points: body.points || 0, detail: body.detail || '', elapsedMs: body.elapsedMs || 0 };
     stored.submissions[stored.room.roundIndex + '_' + callerUid] = s;
+    stored.updatedAt = Date.now();
     return Response.json({ ok: true, submission: s });
   }
   if (method === 'POST' && sub === '/finalize') {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión puede cerrar la ronda.' }, { status: 403 });
     const body = (await request.json().catch(() => ({}))) as any;
+    const speedBonusEnabled = typeof body.speedBonusEnabled === 'boolean' ? body.speedBonusEnabled : stored.room.speedBonusEnabled !== false;
+    const isDoubled = Boolean(stored.room.doubleFinalRound) && stored.room.roundIndex >= stored.room.totalRounds - 1;
+    const mult = isDoubled ? 2 : 1;
+    const durationMs = Math.max(1000, (stored.room.roundPhase === 'cifras' ? stored.room.cifrasSeconds : stored.room.letrasSeconds) * 1000);
     stored.room.status = 'round_results';
     stored.room.bestPossible = body.bestPossible || '';
+    let winName = 'Nadie';
+    let winPts = 0;
     for (const p of Object.values(stored.players) as any[]) {
       const s = stored.submissions[stored.room.roundIndex + '_' + p.uid];
-      if (s) { p.score += s.points; p.lastRoundPoints = s.points; p.lastRoundAnswer = s.answer; p.lastRoundDetail = s.detail; }
+      let earned = 0; let ans = 'Sin respuesta'; let det = 'Tiempo agotado';
+      if (s) {
+        ans = s.answer; det = s.detail;
+        if (s.points > 0) {
+          const speedBonus = speedBonusEnabled ? Math.round(Math.max(0, 1 - s.elapsedMs / durationMs) * 5) : 0;
+          earned = (s.points + speedBonus) * mult;
+          if (speedBonus > 0) det += ' · +' + speedBonus + ' rapidez';
+          if (isDoubled) det += ' · ×2 Final';
+          if (stored.room.roundPhase === 'cifras' && s.points >= 10) p.exactCount = (p.exactCount || 0) + 1;
+          else if (stored.room.roundPhase === 'letras') {
+            const w = normWord(s.answer).replace(/[^A-ZÑ]/g, '');
+            if (w.length > (p.bestWord || '').length) p.bestWord = w.slice(0, 24);
+          }
+        }
+      }
+      p.score += earned; p.lastRoundPoints = earned; p.lastRoundAnswer = ans; p.lastRoundDetail = det; p.lastSubmittedRound = stored.room.roundIndex; p.streak = earned > 0 ? p.streak + 1 : 0;
+      if (earned > winPts) { winPts = earned; winName = p.displayName; }
     }
-    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+    stored.room.roundHistory = [...(stored.room.roundHistory || []), { roundIndex: stored.room.roundIndex, phase: stored.room.roundPhase, challengeLabel: stored.room.roundPhase === 'cifras' ? 'Objetivo ' + stored.room.target : (stored.room.letters || []).join(' '), bestPossible: stored.room.bestPossible, winnerName: winName, winnerPoints: winPts, doubled: isDoubled }];
+    stored.updatedAt = Date.now();
+    return Response.json(snapFor(stored, callerUid));
   }
   if (method === 'POST' && sub === '/finish') {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión puede finalizar.' }, { status: 403 });
     stored.room.status = 'finished';
-    return Response.json({ room: stored.room, players: Object.values(stored.players), mySubmission: null, hostSubmissions: [] });
+    stored.updatedAt = Date.now();
+    return Response.json(snapFor(stored, callerUid));
+  }
+  if (method === 'POST' && sub === '/rematch') {
+    if (stored.room.hostUid !== callerUid) return Response.json({ error: 'Solo el anfitrión.' }, { status: 403 });
+    const now = Date.now();
+    stored.room.status = 'lobby'; stored.room.roundIndex = 0; stored.room.roundPhase = resolvePhase(stored.room.formatMode || 'alterno', 0); stored.room.roundStartedAtMs = 0; stored.room.roundEndsAtMs = 0; stored.room.target = 0; stored.room.numbers = []; stored.room.letters = []; stored.room.bestPossible = ''; stored.room.extensionsUsed = 0; stored.submissions = {}; stored.room.roundHistory = [];
+    for (const p of Object.values(stored.players) as any[]) {
+      p.score = 0; p.lastRoundPoints = 0; p.lastRoundAnswer = ''; p.lastRoundDetail = ''; p.lastSubmittedRound = -1; p.streak = 0; p.exactCount = 0; p.bestWord = ''; p.ready = p.uid === stored.room.hostUid;
+    }
+    stored.updatedAt = now;
+    return Response.json(snapFor(stored, callerUid));
   }
   return Response.json({ ok: true });
 }
@@ -1123,6 +1431,10 @@ export async function onRequest(context: { request: Request }): Promise<Response
     data: encoder.encode(pagesSolveRackFn),
   });
   entries.push({
+    name: 'functions/api/llave-word.ts',
+    data: encoder.encode(pagesLlaveWordFn),
+  });
+  entries.push({
     name: 'functions/api/auth/register.ts',
     data: encoder.encode(pagesAuthRegisterFn),
   });
@@ -1133,6 +1445,10 @@ export async function onRequest(context: { request: Request }): Promise<Response
   entries.push({
     name: 'functions/api/auth/quick.ts',
     data: encoder.encode(pagesAuthQuickFn),
+  });
+  entries.push({
+    name: 'functions/api/auth/google.ts',
+    data: encoder.encode(pagesAuthGoogleFn),
   });
   entries.push({
     name: 'functions/api/auth/profile.ts',
@@ -1170,12 +1486,19 @@ export async function onRequest(context: { request: Request }): Promise<Response
       './assets/aistudio/infinite-loop_8ae8f147.mp3',
       'assets/aistudio/infinite-loop_8ae8f147.mp3',
     ],
+    [
+      './assets/aistudio/cabecera_ff7ddcd8.mp3',
+      'assets/aistudio/cabecera_ff7ddcd8.mp3',
+    ],
     ['./icon.ico', 'icon.ico'],
     ['./icon.svg', 'icon.svg'],
     ['./apple-touch-icon.png', 'apple-touch-icon.png'],
     ['./pwa-192x192.png', 'pwa-192x192.png'],
     ['./pwa-512x512.png', 'pwa-512x512.png'],
     ['./pwa-maskable-512x512.png', 'pwa-maskable-512x512.png'],
+    ['./privacidad.html', 'privacidad.html'],
+    ['./terminos.html', 'terminos.html'],
+    ['./oauth-logo-120x120.png', 'oauth-logo-120x120.png'],
   ]) {
     const data = await fetchBinary(src);
     if (data) entries.push({ name: dest, data });
@@ -1411,6 +1734,50 @@ export default {
         timestamp: new Date().toISOString(),
       });
     }
+    if (url.pathname === '/api/multiplayer/rooms' && request.method === 'GET') {
+      return Response.json({ rooms: [], serverNowMs: Date.now() });
+    }
+    if (url.pathname === '/api/llave-word' && request.method === 'POST') {
+      const apiKey = env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        return Response.json(
+          { error: 'Falta GEMINI_API_KEY en el Worker (wrangler secret put GEMINI_API_KEY).' },
+          { status: 503 },
+        );
+      }
+      const body = (await request.json().catch(() => ({}))) as { excludeWords?: unknown };
+      const excludeWords = Array.isArray(body.excludeWords)
+        ? body.excludeWords
+            .filter((item): item is string => typeof item === 'string')
+            .map((w) => normalizeSpanishWord(w).replace(/[^A-ZÑ]/g, ''))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+      const excludedStr =
+        excludeWords.length > 0 ? \` Evita repetir estas palabras: [\${excludeWords.slice(0, 12).join(', ')}].\` : '';
+      const parsed = await callGeminiJson(
+        apiKey,
+        'Eres el director de pruebas de "La Llave" en Cifras y Letras España. Devuelve únicamente JSON con { "word": string, "definition": string }. "word" debe ser una sola palabra española real de 6 a 9 letras en mayúsculas (solo A-Z y Ñ, sin tildes). "definition" debe ser una definición breve en español (6-14 palabras) sin incluir la propia palabra.',
+        \`Propón UNA palabra española clásica de concurso (entre 6 y 9 letras) con su definición breve sin revelar la palabra.\${excludedStr}\`,
+        {
+          type: 'OBJECT',
+          properties: { word: { type: 'STRING' }, definition: { type: 'STRING' } },
+          required: ['word', 'definition'],
+        },
+      );
+      const normalized =
+        typeof parsed.word === 'string' ? normalizeSpanishWord(parsed.word).replace(/[^A-ZÑ]/g, '') : '';
+      if (normalized.length < 5 || normalized.length > 10) {
+        return Response.json({ error: 'La API devolvió una palabra con longitud no válida.' }, { status: 502 });
+      }
+      let definition =
+        typeof parsed.definition === 'string' && parsed.definition.trim()
+          ? parsed.definition.trim()
+          : 'Palabra española recogida en el diccionario oficial.';
+      const escapedWord = normalized.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+      definition = definition.replace(new RegExp(escapedWord, 'gi'), '_____').slice(0, 140);
+      return Response.json({ ok: true, word: normalized, length: normalized.length, definition });
+    }
     if (url.pathname === '/api/verify-word' && request.method === 'POST') {
       const apiKey = env.GEMINI_API_KEY?.trim();
       if (!apiKey) {
@@ -1593,10 +1960,10 @@ export default {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Cifras y Letras TV</title>
+    <title>Cifras y Letras: Plató v4</title>
     <meta name="theme-color" content="#070D19" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png" />
     <link rel="icon" href="./icon.ico" sizes="any" />
-    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" crossorigin href="./assets/app.css" />
@@ -1611,8 +1978,8 @@ export default {
   const manifestJson = JSON.stringify(
     {
       id: './',
-      name: 'Cifras y Letras TV',
-      short_name: 'CifrasLetras',
+      name: 'Cifras y Letras: Plató v4',
+      short_name: 'Plató v4',
       start_url: './',
       scope: './',
       display: 'standalone',
@@ -1665,12 +2032,19 @@ export default {
       './assets/aistudio/infinite-loop_8ae8f147.mp3',
       'dist/assets/aistudio/infinite-loop_8ae8f147.mp3',
     ],
+    [
+      './assets/aistudio/cabecera_ff7ddcd8.mp3',
+      'dist/assets/aistudio/cabecera_ff7ddcd8.mp3',
+    ],
     ['./icon.ico', 'dist/icon.ico'],
     ['./icon.svg', 'dist/icon.svg'],
     ['./apple-touch-icon.png', 'dist/apple-touch-icon.png'],
     ['./pwa-192x192.png', 'dist/pwa-192x192.png'],
     ['./pwa-512x512.png', 'dist/pwa-512x512.png'],
     ['./pwa-maskable-512x512.png', 'dist/pwa-maskable-512x512.png'],
+    ['./privacidad.html', 'dist/privacidad.html'],
+    ['./terminos.html', 'dist/terminos.html'],
+    ['./oauth-logo-120x120.png', 'dist/oauth-logo-120x120.png'],
   ]) {
     const data = await fetchBinary(src);
     if (data) entries.push({ name: dest, data });

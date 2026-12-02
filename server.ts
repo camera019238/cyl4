@@ -386,15 +386,70 @@ async function solveRackWithGemini(
   };
 }
 
+async function generateLlaveWordWithGemini(
+  ai: GoogleGenAI,
+  excludeWords: string[],
+): Promise<{
+  word: string;
+  length: number;
+  definition: string;
+  modelUsed: GeminiModelId;
+}> {
+  const excludedStr =
+    excludeWords.length > 0
+      ? ` Evita repetir estas palabras: [${excludeWords.slice(0, 12).join(', ')}].`
+      : '';
+  const { rawText, modelUsed } = await generateJsonWithModelFallback(ai, {
+    contents: `Propón UNA sola palabra española clásica de concurso (entre 6 y 9 letras, sustantivo común, adjetivo o verbo en infinitivo del diccionario RAE, sin espacios ni guiones) junto con una definición breve y clara en español (máximo 14 palabras) que NO mencione la propia palabra.${excludedStr}`,
+    systemInstruction:
+      'Eres el director de pruebas de "La Llave" en Cifras y Letras España. Devuelve únicamente JSON con { "word": string, "definition": string }. "word" debe ser una sola palabra española real de 6 a 9 letras en mayúsculas (solo letras A-Z y Ñ, sin tildes). "definition" debe ser una definición breve tipo diccionario (6-14 palabras) que describa el concepto sin incluir la palabra ni derivados directos.',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        word: { type: Type.STRING },
+        definition: { type: Type.STRING },
+      },
+      required: ['word', 'definition'],
+    },
+  });
+
+  const parsed = JSON.parse(rawText) as { word?: unknown; definition?: unknown };
+  const normalized =
+    typeof parsed.word === 'string'
+      ? normalizeSpanishWord(parsed.word).replace(/[^A-ZÑ]/g, '')
+      : '';
+  if (normalized.length < 5 || normalized.length > 10) {
+    throw new Error('La API devolvió una palabra con longitud fuera de rango.');
+  }
+
+  let definition =
+    typeof parsed.definition === 'string' && parsed.definition.trim()
+      ? parsed.definition.trim()
+      : 'Palabra española recogida en el diccionario oficial.';
+  // Ensure definition never accidentally leaks the answer word
+  const escapedWord = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  definition = definition.replace(new RegExp(escapedWord, 'gi'), '_____').slice(0, 140);
+
+  return {
+    word: normalized,
+    length: normalized.length,
+    definition,
+    modelUsed,
+  };
+}
+
 type AvatarColor = 'cyan' | 'amber' | 'emerald' | 'rose' | 'violet';
 type RoomStatus = 'lobby' | 'playing' | 'round_results' | 'finished';
 type GamePhase = 'cifras' | 'letras';
+type MultiplayerFormatMode = 'alterno' | 'cifras' | 'letras';
+type TeamId = 'A' | 'B';
 
 interface StoredUser {
   uid: string;
   email: string;
   displayName: string;
-  provider: 'email' | 'quick';
+  photoURL?: string;
+  provider: 'email' | 'quick' | 'google';
   passwordSalt: string;
   passwordHash: string;
   avatarColor: AvatarColor;
@@ -413,6 +468,7 @@ interface StoredRoomPlayer {
   roomPin: string;
   hostUid: string;
   displayName: string;
+  photoURL?: string;
   avatarColor: AvatarColor;
   score: number;
   lastRoundPoints: number;
@@ -420,6 +476,11 @@ interface StoredRoomPlayer {
   lastRoundDetail: string;
   lastSubmittedRound: number;
   streak: number;
+  ready: boolean;
+  team: TeamId;
+  lastSeenAtMs: number;
+  exactCount: number;
+  bestWord: string;
 }
 
 interface StoredRoomSubmission {
@@ -433,6 +494,35 @@ interface StoredRoomSubmission {
   points: number;
   detail: string;
   elapsedMs: number;
+}
+
+interface StoredRoomChatMessage {
+  id: string;
+  uid: string;
+  displayName: string;
+  avatarColor: AvatarColor;
+  text: string;
+  timestampMs: number;
+  system?: boolean;
+}
+
+interface StoredRoomReaction {
+  id: string;
+  uid: string;
+  displayName: string;
+  emoji: string;
+  soundCue?: 'gong' | 'combo' | 'tile';
+  timestampMs: number;
+}
+
+interface StoredRoundSummary {
+  roundIndex: number;
+  phase: GamePhase;
+  challengeLabel: string;
+  bestPossible: string;
+  winnerName: string;
+  winnerPoints: number;
+  doubled: boolean;
 }
 
 interface StoredRoom {
@@ -452,6 +542,15 @@ interface StoredRoom {
   numbers: number[];
   letters: string[];
   bestPossible: string;
+  isPublic: boolean;
+  formatMode: MultiplayerFormatMode;
+  teamMode: boolean;
+  speedBonusEnabled: boolean;
+  doubleFinalRound: boolean;
+  extensionsUsed: number;
+  chat: StoredRoomChatMessage[];
+  reactions: StoredRoomReaction[];
+  roundHistory: StoredRoundSummary[];
   players: Record<string, StoredRoomPlayer>;
   submissions: Record<string, StoredRoomSubmission>;
   updatedAt: number;
@@ -574,11 +673,29 @@ function verifySessionToken(token: string): string | null {
   }
 }
 
+function loadFirebaseWebConfig(): { apiKey?: string; projectId?: string } {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        apiKey?: string;
+        projectId?: string;
+      };
+    }
+  } catch {
+    // Ignore missing firebase config
+  }
+  return {};
+}
+
+const FIREBASE_WEB_CFG = loadFirebaseWebConfig();
+
 function toPublicProfile(u: StoredUser) {
   return {
     uid: u.uid,
     displayName: u.displayName,
     email: u.email,
+    photoURL: u.photoURL,
     provider: u.provider,
     avatarColor: u.avatarColor,
     totalPoints: u.totalPoints,
@@ -616,9 +733,67 @@ function clampServerInt(n: unknown, min: number, max: number, fallback: number):
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
+const ALLOWED_REACTION_EMOJIS = new Set(['👏', '🔥', '💡', '🔔', '🎉', '⚡', '🎯', '🏆', '😱', '🤯', '😂', '🥁']);
 const roomSseClients = new Map<string, Set<{ uid: string; res: Response }>>();
 
+function normalizeStoredRoomDefaults(room: StoredRoom): void {
+  if (typeof room.isPublic !== 'boolean') room.isPublic = true;
+  if (room.formatMode !== 'cifras' && room.formatMode !== 'letras') {
+    room.formatMode = 'alterno';
+  }
+  if (typeof room.teamMode !== 'boolean') room.teamMode = false;
+  if (typeof room.speedBonusEnabled !== 'boolean') room.speedBonusEnabled = true;
+  if (typeof room.doubleFinalRound !== 'boolean') room.doubleFinalRound = false;
+  if (typeof room.extensionsUsed !== 'number') room.extensionsUsed = 0;
+  if (!Array.isArray(room.chat)) room.chat = [];
+  if (!Array.isArray(room.reactions)) room.reactions = [];
+  if (!Array.isArray(room.roundHistory)) room.roundHistory = [];
+  const cutoff = Date.now() - 20_000;
+  room.reactions = room.reactions.filter((r) => r.timestampMs >= cutoff).slice(-18);
+
+  for (const p of Object.values(room.players)) {
+    if (typeof p.ready !== 'boolean') p.ready = p.uid === room.hostUid;
+    if (p.team !== 'A' && p.team !== 'B') p.team = 'A';
+    if (typeof p.lastSeenAtMs !== 'number') p.lastSeenAtMs = room.updatedAt || Date.now();
+    if (typeof p.exactCount !== 'number') p.exactCount = 0;
+    if (typeof p.bestWord !== 'string') p.bestWord = '';
+  }
+}
+
+function appendSystemChat(room: StoredRoom, text: string): void {
+  if (!Array.isArray(room.chat)) room.chat = [];
+  room.chat.push({
+    id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    uid: 'system',
+    displayName: 'Plató TV',
+    avatarColor: 'amber',
+    text: text.slice(0, 160),
+    timestampMs: Date.now(),
+    system: true,
+  });
+  if (room.chat.length > 40) {
+    room.chat = room.chat.slice(-40);
+  }
+}
+
+function resolveRoundPhaseForMode(mode: MultiplayerFormatMode, roundIndex: number): GamePhase {
+  if (mode === 'cifras') return 'cifras';
+  if (mode === 'letras') return 'letras';
+  return roundIndex % 2 === 0 ? 'cifras' : 'letras';
+}
+
+function assignBalancedTeam(room: StoredRoom): TeamId {
+  let countA = 0;
+  let countB = 0;
+  for (const p of Object.values(room.players)) {
+    if (p.team === 'B') countB++;
+    else countA++;
+  }
+  return countA <= countB ? 'A' : 'B';
+}
+
 function buildRoomSnapshotForUser(room: StoredRoom, uid: string) {
+  normalizeStoredRoomDefaults(room);
   const players = Object.values(room.players).sort(
     (a, b) =>
       b.score - a.score ||
@@ -630,12 +805,18 @@ function buildRoomSnapshotForUser(room: StoredRoom, uid: string) {
     room.hostUid === uid
       ? Object.values(room.submissions).filter((s) => s.roundIndex === room.roundIndex)
       : [];
+  const answeredUids = Object.values(room.submissions)
+    .filter((s) => s.roundIndex === room.roundIndex)
+    .map((s) => s.uid);
+
   const { players: _p, submissions: _s, updatedAt: _u, ...publicRoom } = room;
   return {
+    serverNowMs: Date.now(),
     room: publicRoom,
     players,
     mySubmission,
     hostSubmissions,
+    answeredUids,
   };
 }
 
@@ -807,6 +988,144 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/google', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        idToken?: unknown;
+        accessToken?: unknown;
+      };
+      const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+      const accessToken =
+        typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+
+      if (!idToken && !accessToken) {
+        res.status(400).json({ error: 'Token de Google o Firebase requerido.' });
+        return;
+      }
+
+      let verifiedUid = '';
+      let verifiedEmail = '';
+      let verifiedName = '';
+      let verifiedPhoto = '';
+
+      if (idToken && FIREBASE_WEB_CFG.apiKey) {
+        const lookupRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_CFG.apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          },
+        );
+        if (!lookupRes.ok) {
+          res.status(401).json({ error: 'No se pudo verificar el token de Google/Firebase.' });
+          return;
+        }
+        const lookupData = (await lookupRes.json()) as {
+          users?: Array<{
+            localId?: string;
+            email?: string;
+            displayName?: string;
+            photoUrl?: string;
+          }>;
+        };
+        const fbRecord = lookupData.users?.[0];
+        if (!fbRecord?.localId) {
+          res.status(401).json({ error: 'Cuenta de Google no válida.' });
+          return;
+        }
+        verifiedUid = `ggl_${fbRecord.localId}`;
+        verifiedEmail = (fbRecord.email ?? '').trim().toLowerCase();
+        verifiedName = (fbRecord.displayName ?? '').trim();
+        verifiedPhoto = (fbRecord.photoUrl ?? '').trim();
+      }
+
+      if (accessToken) {
+        try {
+          const userInfoRes = await fetch(
+            'https://people.googleapis.com/v1/people/me?personFields=names,photos,emailAddresses',
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+          if (userInfoRes.ok) {
+            const pData = (await userInfoRes.json()) as {
+              resourceName?: string;
+              names?: Array<{ displayName?: string }>;
+              photos?: Array<{ url?: string }>;
+              emailAddresses?: Array<{ value?: string }>;
+            };
+            const peopleName = pData.names?.[0]?.displayName?.trim();
+            const peoplePhoto = pData.photos?.[0]?.url?.trim();
+            const peopleEmail = pData.emailAddresses?.[0]?.value?.trim().toLowerCase();
+            if (peopleName) verifiedName = peopleName;
+            if (peoplePhoto) verifiedPhoto = peoplePhoto;
+            if (!verifiedEmail && peopleEmail) verifiedEmail = peopleEmail;
+            if (!verifiedUid && pData.resourceName) {
+              const rawSub = pData.resourceName.replace(/^people\//, '');
+              if (rawSub) verifiedUid = `ggl_${rawSub}`;
+            }
+          }
+        } catch {
+          // People API enrichment is best-effort when idToken already succeeded
+        }
+      }
+
+      if (!verifiedUid) {
+        res.status(401).json({ error: 'No se pudo validar la sesión de Google.' });
+        return;
+      }
+
+      const fallbackName =
+        verifiedName ||
+        (verifiedEmail ? verifiedEmail.split('@')[0] : '') ||
+        'Concursante Google';
+      const now = Date.now();
+      const existing = studioStore.users[verifiedUid];
+
+      if (existing) {
+        existing.displayName = fallbackName.slice(0, 40);
+        if (verifiedEmail) existing.email = verifiedEmail.slice(0, 160);
+        if (verifiedPhoto) existing.photoURL = verifiedPhoto;
+        existing.provider = 'google';
+        existing.updatedAt = now;
+        schedulePersistStore();
+        res.json({
+          token: signSessionToken(existing.uid),
+          profile: toPublicProfile(existing),
+        });
+        return;
+      }
+
+      const user: StoredUser = {
+        uid: verifiedUid,
+        email: verifiedEmail.slice(0, 160),
+        displayName: fallbackName.slice(0, 40),
+        photoURL: verifiedPhoto || undefined,
+        provider: 'google',
+        passwordSalt: '',
+        passwordHash: '',
+        avatarColor: pickAvatarColor(verifiedUid),
+        totalPoints: 0,
+        roundsPlayed: 0,
+        gamesPlayed: 0,
+        exactCifrasCount: 0,
+        longestWord: '',
+        multiplayerWins: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      studioStore.users[verifiedUid] = user;
+      schedulePersistStore();
+
+      res.json({
+        token: signSessionToken(user.uid),
+        profile: toPublicProfile(user),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error validando sesión de Google.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
     res.json({ profile: toPublicProfile(req.authUser!) });
   });
@@ -853,7 +1172,9 @@ async function startServer() {
       );
     }
     if (typeof body.longestWord === 'string') {
-      const cleaned = body.longestWord.trim().toUpperCase().slice(0, 24);
+      const cleaned = normalizeSpanishWord(body.longestWord)
+        .replace(/[^A-ZÑ]/g, '')
+        .slice(0, 24);
       if (cleaned.length > user.longestWord.length) {
         user.longestWord = cleaned;
       }
@@ -868,6 +1189,36 @@ async function startServer() {
   });
 
   // --- Real-Time SSE Multiplayer Room Routes ---
+  app.get('/api/multiplayer/rooms', requireAuth, (_req: AuthedRequest, res: Response) => {
+    const cutoff = Date.now() - 1000 * 60 * 60 * 2;
+    const list = Object.values(studioStore.rooms)
+      .filter((r) => {
+        normalizeStoredRoomDefaults(r);
+        return (
+          r.isPublic &&
+          r.status !== 'finished' &&
+          r.updatedAt >= cutoff &&
+          Object.keys(r.players).length > 0
+        );
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 20)
+      .map((r) => ({
+        roomPin: r.roomPin,
+        title: r.title,
+        hostName: r.hostName,
+        status: r.status,
+        formatMode: r.formatMode,
+        teamMode: r.teamMode,
+        doubleFinalRound: r.doubleFinalRound,
+        playerCount: Object.keys(r.players).length,
+        roundIndex: r.roundIndex,
+        totalRounds: r.totalRounds,
+        updatedAt: r.updatedAt,
+      }));
+    res.json({ rooms: list, serverNowMs: Date.now() });
+  });
+
   app.post('/api/multiplayer/rooms', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.authUser!;
     const body = (req.body ?? {}) as {
@@ -877,6 +1228,11 @@ async function startServer() {
       cifrasSeconds?: unknown;
       letrasSeconds?: unknown;
       avatarColor?: unknown;
+      isPublic?: unknown;
+      formatMode?: unknown;
+      teamMode?: unknown;
+      speedBonusEnabled?: unknown;
+      doubleFinalRound?: unknown;
     };
 
     const hostName =
@@ -893,6 +1249,14 @@ async function startServer() {
       VALID_AVATAR_COLORS.has(body.avatarColor as AvatarColor)
         ? (body.avatarColor as AvatarColor)
         : user.avatarColor;
+    const isPublic = body.isPublic !== false;
+    const formatMode: MultiplayerFormatMode =
+      body.formatMode === 'cifras' || body.formatMode === 'letras'
+        ? body.formatMode
+        : 'alterno';
+    const teamMode = body.teamMode === true;
+    const speedBonusEnabled = body.speedBonusEnabled !== false;
+    const doubleFinalRound = body.doubleFinalRound === true;
 
     let roomPin = '';
     for (let i = 0; i < 12; i++) {
@@ -907,6 +1271,7 @@ async function startServer() {
       return;
     }
 
+    const now = Date.now();
     const room: StoredRoom = {
       roomPin,
       hostUid: user.uid,
@@ -915,7 +1280,7 @@ async function startServer() {
       status: 'lobby',
       totalRounds,
       roundIndex: 0,
-      roundPhase: 'cifras',
+      roundPhase: resolveRoundPhaseForMode(formatMode, 0),
       cifrasSeconds,
       letrasSeconds,
       roundStartedAtMs: 0,
@@ -924,12 +1289,22 @@ async function startServer() {
       numbers: [],
       letters: [],
       bestPossible: '',
+      isPublic,
+      formatMode,
+      teamMode,
+      speedBonusEnabled,
+      doubleFinalRound,
+      extensionsUsed: 0,
+      chat: [],
+      reactions: [],
+      roundHistory: [],
       players: {
         [user.uid]: {
           uid: user.uid,
           roomPin,
           hostUid: user.uid,
           displayName: hostName.slice(0, 32),
+          photoURL: user.photoURL,
           avatarColor,
           score: 0,
           lastRoundPoints: 0,
@@ -937,11 +1312,17 @@ async function startServer() {
           lastRoundDetail: '',
           lastSubmittedRound: -1,
           streak: 0,
+          ready: true,
+          team: 'A',
+          lastSeenAtMs: now,
+          exactCount: 0,
+          bestWord: '',
         },
       },
       submissions: {},
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
+    appendSystemChat(room, `${hostName} ha abierto el plató (${roomPin}).`);
     studioStore.rooms[roomPin] = room;
     schedulePersistStore();
     res.status(201).json({
@@ -969,6 +1350,7 @@ async function startServer() {
         res.status(400).json({ error: 'Esta partida ya ha terminado.' });
         return;
       }
+      normalizeStoredRoomDefaults(room);
 
       const body = (req.body ?? {}) as {
         displayName?: unknown;
@@ -984,6 +1366,7 @@ async function startServer() {
           ? (body.avatarColor as AvatarColor)
           : user.avatarColor;
 
+      const now = Date.now();
       const existing = room.players[user.uid];
       if (!existing) {
         room.players[user.uid] = {
@@ -991,6 +1374,7 @@ async function startServer() {
           roomPin: pin,
           hostUid: room.hostUid,
           displayName,
+          photoURL: user.photoURL,
           avatarColor,
           score: 0,
           lastRoundPoints: 0,
@@ -998,12 +1382,22 @@ async function startServer() {
           lastRoundDetail: '',
           lastSubmittedRound: -1,
           streak: 0,
+          ready: false,
+          team: assignBalancedTeam(room),
+          lastSeenAtMs: now,
+          exactCount: 0,
+          bestWord: '',
         };
-      } else if (room.status === 'lobby') {
-        existing.displayName = displayName;
-        existing.avatarColor = avatarColor;
+        appendSystemChat(room, `${displayName} se ha unido al plató.`);
+      } else {
+        if (room.status === 'lobby') {
+          existing.displayName = displayName;
+          existing.avatarColor = avatarColor;
+        }
+        if (user.photoURL) existing.photoURL = user.photoURL;
+        existing.lastSeenAtMs = now;
       }
-      room.updatedAt = Date.now();
+      room.updatedAt = now;
       schedulePersistStore();
       broadcastRoomUpdate(pin);
       res.json(buildRoomSnapshotForUser(room, user.uid));
@@ -1018,11 +1412,169 @@ async function startServer() {
       const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
       const room = studioStore.rooms[pin];
       if (room && room.players[user.uid]) {
+        const leftName = room.players[user.uid].displayName;
         delete room.players[user.uid];
+        appendSystemChat(room, `${leftName} ha salido de la sala.`);
         room.updatedAt = Date.now();
         schedulePersistStore();
         broadcastRoomUpdate(pin);
       }
+      res.json({ ok: true });
+    },
+  );
+
+  app.delete(
+    '/api/multiplayer/rooms/:pin/players/:targetUid',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const targetUid = String(req.params.targetUid ?? '').trim();
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      if (room.hostUid !== user.uid) {
+        res.status(403).json({ error: 'Solo el anfitrión puede expulsar concursantes.' });
+        return;
+      }
+      if (!targetUid || targetUid === room.hostUid) {
+        res.status(400).json({ error: 'No puedes expulsar al anfitrión.' });
+        return;
+      }
+      const target = room.players[targetUid];
+      if (!target) {
+        res.status(404).json({ error: 'Concursante no encontrado en la sala.' });
+        return;
+      }
+      delete room.players[targetUid];
+      appendSystemChat(room, `${target.displayName} ha sido retirado de la sala.`);
+      room.updatedAt = Date.now();
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json(buildRoomSnapshotForUser(room, user.uid));
+    },
+  );
+
+  app.post(
+    '/api/multiplayer/rooms/:pin/ready',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      const player = room.players[user.uid];
+      if (!player) {
+        res.status(403).json({ error: 'No perteneces a esta sala.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      const body = (req.body ?? {}) as { ready?: unknown; team?: unknown };
+      if (typeof body.ready === 'boolean') {
+        player.ready = body.ready;
+      }
+      if ((body.team === 'A' || body.team === 'B') && room.status === 'lobby') {
+        player.team = body.team;
+      }
+      player.lastSeenAtMs = Date.now();
+      room.updatedAt = Date.now();
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json(buildRoomSnapshotForUser(room, user.uid));
+    },
+  );
+
+  app.post(
+    '/api/multiplayer/rooms/:pin/chat',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      const player = room.players[user.uid];
+      if (!player) {
+        res.status(403).json({ error: 'No perteneces a esta sala.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      const body = (req.body ?? {}) as { text?: unknown };
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, 160) : '';
+      if (!text) {
+        res.status(400).json({ error: 'Escribe un mensaje antes de enviarlo.' });
+        return;
+      }
+      const now = Date.now();
+      room.chat.push({
+        id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        uid: player.uid,
+        displayName: player.displayName,
+        avatarColor: player.avatarColor,
+        text,
+        timestampMs: now,
+      });
+      if (room.chat.length > 40) {
+        room.chat = room.chat.slice(-40);
+      }
+      player.lastSeenAtMs = now;
+      room.updatedAt = now;
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    '/api/multiplayer/rooms/:pin/reaction',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      const player = room.players[user.uid];
+      if (!player) {
+        res.status(403).json({ error: 'No perteneces a esta sala.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      const body = (req.body ?? {}) as { emoji?: unknown; soundCue?: unknown };
+      const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
+      if (!ALLOWED_REACTION_EMOJIS.has(emoji)) {
+        res.status(400).json({ error: 'Reacción no permitida.' });
+        return;
+      }
+      const soundCue =
+        body.soundCue === 'gong' || body.soundCue === 'combo' || body.soundCue === 'tile'
+          ? body.soundCue
+          : undefined;
+      const now = Date.now();
+      room.reactions.push({
+        id: `rx_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        uid: player.uid,
+        displayName: player.displayName,
+        emoji,
+        soundCue,
+        timestampMs: now,
+      });
+      if (room.reactions.length > 18) {
+        room.reactions = room.reactions.slice(-18);
+      }
+      player.lastSeenAtMs = now;
+      room.updatedAt = now;
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
       res.json({ ok: true });
     },
   );
@@ -1037,6 +1589,9 @@ async function startServer() {
       if (!room) {
         res.status(404).json({ error: 'Sala no encontrada.' });
         return;
+      }
+      if (room.players[user.uid]) {
+        room.players[user.uid].lastSeenAtMs = Date.now();
       }
       res.json(buildRoomSnapshotForUser(room, user.uid));
     },
@@ -1057,6 +1612,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
       const client = { uid: user.uid, res };
@@ -1104,6 +1660,7 @@ async function startServer() {
         res.status(403).json({ error: 'Solo el anfitrión puede iniciar la ronda.' });
         return;
       }
+      normalizeStoredRoomDefaults(room);
 
       const body = (req.body ?? {}) as {
         roundIndex?: unknown;
@@ -1112,7 +1669,7 @@ async function startServer() {
         letters?: unknown;
       };
       const roundIndex = clampServerInt(body.roundIndex, 0, room.totalRounds - 1, 0);
-      const phase: GamePhase = roundIndex % 2 === 0 ? 'cifras' : 'letras';
+      const phase = resolveRoundPhaseForMode(room.formatMode, roundIndex);
       const now = Date.now();
       const durationMs =
         (phase === 'cifras' ? room.cifrasSeconds : room.letrasSeconds) * 1000;
@@ -1137,10 +1694,45 @@ async function startServer() {
       room.numbers = phase === 'cifras' ? numbers : [];
       room.letters = phase === 'letras' ? letters : [];
       room.bestPossible = '';
+      room.extensionsUsed = 0;
       room.roundStartedAtMs = now;
       room.roundEndsAtMs = now + durationMs;
       room.updatedAt = now;
 
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json(buildRoomSnapshotForUser(room, user.uid));
+    },
+  );
+
+  app.post(
+    '/api/multiplayer/rooms/:pin/timer',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      if (room.hostUid !== user.uid) {
+        res.status(403).json({ error: 'Solo el anfitrión puede ajustar el reloj.' });
+        return;
+      }
+      if (room.status !== 'playing') {
+        res.status(400).json({ error: 'Solo se puede ajustar el reloj durante una ronda activa.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      if (room.extensionsUsed >= 2) {
+        res.status(400).json({ error: 'Límite de prórrogas alcanzado en esta ronda.' });
+        return;
+      }
+      room.extensionsUsed += 1;
+      room.roundEndsAtMs = Math.max(Date.now(), room.roundEndsAtMs) + 15_000;
+      room.updatedAt = Date.now();
+      appendSystemChat(room, '⏱️ El anfitrión ha añadido +15s al reloj.');
       schedulePersistStore();
       broadcastRoomUpdate(pin);
       res.json(buildRoomSnapshotForUser(room, user.uid));
@@ -1158,7 +1750,8 @@ async function startServer() {
         res.status(404).json({ error: 'Sala no encontrada.' });
         return;
       }
-      if (!room.players[user.uid]) {
+      const player = room.players[user.uid];
+      if (!player) {
         res.status(403).json({ error: 'No perteneces a esta sala.' });
         return;
       }
@@ -1173,18 +1766,19 @@ async function startServer() {
         elapsedMs?: unknown;
       };
       const roundIndex = clampServerInt(body.roundIndex, 0, room.totalRounds - 1, room.roundIndex);
-      if (roundIndex !== room.roundIndex) {
-        res.status(409).json({ error: 'La ronda ya ha avanzado.' });
+      if (roundIndex !== room.roundIndex || room.status !== 'playing') {
+        res.status(409).json({ error: 'La ronda ya ha avanzado o terminado.' });
         return;
       }
 
+      const now = Date.now();
       const subKey = `${roundIndex}_${user.uid}`;
       const submission: StoredRoomSubmission = {
         uid: user.uid,
         roomPin: pin,
         hostUid: room.hostUid,
         roundIndex,
-        phase: body.phase === 'letras' ? 'letras' : 'cifras',
+        phase: room.roundPhase,
         answer:
           typeof body.answer === 'string' && body.answer.trim()
             ? body.answer.trim().slice(0, 80)
@@ -1198,7 +1792,8 @@ async function startServer() {
         elapsedMs: clampServerInt(body.elapsedMs, 0, 300000, 0),
       };
       room.submissions[subKey] = submission;
-      room.updatedAt = Date.now();
+      player.lastSeenAtMs = now;
+      room.updatedAt = now;
       schedulePersistStore();
       broadcastRoomUpdate(pin);
       res.json({ ok: true, submission });
@@ -1220,12 +1815,24 @@ async function startServer() {
         res.status(403).json({ error: 'Solo el anfitrión puede cerrar la ronda.' });
         return;
       }
+      normalizeStoredRoomDefaults(room);
+      if (room.status !== 'playing') {
+        res.json(buildRoomSnapshotForUser(room, user.uid));
+        return;
+      }
 
       const body = (req.body ?? {}) as {
         bestPossible?: unknown;
         speedBonusEnabled?: unknown;
       };
-      const speedBonusEnabled = body.speedBonusEnabled !== false;
+      const speedBonusEnabled =
+        typeof body.speedBonusEnabled === 'boolean'
+          ? body.speedBonusEnabled
+          : room.speedBonusEnabled;
+      const isDoubled =
+        room.doubleFinalRound && room.roundIndex >= room.totalRounds - 1;
+      const multiplier = isDoubled ? 2 : 1;
+
       const durationMs = Math.max(
         1000,
         (room.roundPhase === 'cifras' ? room.cifrasSeconds : room.letrasSeconds) * 1000,
@@ -1236,6 +1843,9 @@ async function startServer() {
         typeof body.bestPossible === 'string' && body.bestPossible.trim()
           ? body.bestPossible.trim().slice(0, 140)
           : 'Sin solución óptima';
+
+      let roundWinnerName = 'Nadie';
+      let roundWinnerPoints = 0;
 
       for (const player of Object.values(room.players)) {
         const sub = room.submissions[`${room.roundIndex}_${player.uid}`];
@@ -1249,9 +1859,26 @@ async function startServer() {
           if (sub.points > 0) {
             const timeRatio = Math.max(0, 1 - sub.elapsedMs / durationMs);
             const speedBonus = speedBonusEnabled ? Math.round(timeRatio * 5) : 0;
-            earned = clampServerInt(sub.points + speedBonus, 0, 30, sub.points);
+            const rawTotal = clampServerInt(sub.points + speedBonus, 0, 30, sub.points);
+            earned = rawTotal * multiplier;
             if (speedBonus > 0) {
-              detail = `${detail} · +${speedBonus} rapidez`.slice(0, 140);
+              detail = `${detail} · +${speedBonus} rapidez`;
+            }
+            if (isDoubled) {
+              detail = `${detail} · ×2 Final`;
+            }
+            detail = detail.slice(0, 140);
+
+            if (room.roundPhase === 'cifras' && sub.points >= 10) {
+              player.exactCount += 1;
+            } else if (room.roundPhase === 'letras') {
+              const cleanWord = normalizeSpanishWord(sub.answer).replace(/[^A-ZÑ]/g, '');
+              if (cleanWord.length > player.bestWord.length) {
+                player.bestWord = cleanWord.slice(0, 24);
+              }
+              if (cleanWord.length >= 8) {
+                player.exactCount += 1;
+              }
             }
           }
         }
@@ -1262,7 +1889,24 @@ async function startServer() {
         player.lastRoundDetail = detail;
         player.lastSubmittedRound = room.roundIndex;
         player.streak = earned > 0 ? player.streak + 1 : 0;
+        if (earned > roundWinnerPoints) {
+          roundWinnerPoints = earned;
+          roundWinnerName = player.displayName;
+        }
       }
+
+      room.roundHistory.push({
+        roundIndex: room.roundIndex,
+        phase: room.roundPhase,
+        challengeLabel:
+          room.roundPhase === 'cifras'
+            ? `Objetivo ${room.target}`
+            : room.letters.join(' '),
+        bestPossible: room.bestPossible,
+        winnerName: roundWinnerName,
+        winnerPoints: roundWinnerPoints,
+        doubled: isDoubled,
+      });
 
       room.updatedAt = Date.now();
       schedulePersistStore();
@@ -1289,6 +1933,56 @@ async function startServer() {
 
       room.status = 'finished';
       room.updatedAt = Date.now();
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json(buildRoomSnapshotForUser(room, user.uid));
+    },
+  );
+
+  app.post(
+    '/api/multiplayer/rooms/:pin/rematch',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      if (room.hostUid !== user.uid) {
+        res.status(403).json({ error: 'Solo el anfitrión puede abrir la revancha.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      const now = Date.now();
+      room.status = 'lobby';
+      room.roundIndex = 0;
+      room.roundPhase = resolveRoundPhaseForMode(room.formatMode, 0);
+      room.roundStartedAtMs = 0;
+      room.roundEndsAtMs = 0;
+      room.target = 0;
+      room.numbers = [];
+      room.letters = [];
+      room.bestPossible = '';
+      room.extensionsUsed = 0;
+      room.submissions = {};
+      room.roundHistory = [];
+
+      for (const p of Object.values(room.players)) {
+        p.score = 0;
+        p.lastRoundPoints = 0;
+        p.lastRoundAnswer = '';
+        p.lastRoundDetail = '';
+        p.lastSubmittedRound = -1;
+        p.streak = 0;
+        p.exactCount = 0;
+        p.bestWord = '';
+        p.ready = p.uid === room.hostUid;
+      }
+
+      appendSystemChat(room, '🔄 ¡El anfitrión ha abierto una revancha en la misma sala!');
+      room.updatedAt = now;
       schedulePersistStore();
       broadcastRoomUpdate(pin);
       res.json(buildRoomSnapshotForUser(room, user.uid));
@@ -1458,6 +2152,75 @@ async function startServer() {
       res.status(500).json({ error: msg });
     }
   });
+
+  app.post('/api/llave-word', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { excludeWords?: unknown };
+      const excludeWords = Array.isArray(body.excludeWords)
+        ? body.excludeWords
+            .filter((item): item is string => typeof item === 'string')
+            .map((w) => normalizeSpanishWord(w).replace(/[^A-ZÑ]/g, ''))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error:
+            'No hay clave GEMINI_API_KEY configurada en el servidor (Settings > Secrets).',
+        });
+        return;
+      }
+
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const challenge = await generateLlaveWordWithGemini(ai, excludeWords);
+          res.json({
+            ok: true,
+            word: challenge.word,
+            length: challenge.length,
+            definition: challenge.definition,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+      }
+
+      const errMessage =
+        lastErr instanceof Error
+          ? lastErr.message
+          : 'Error al consultar la API de Gemini.';
+      res.status(502).json({
+        error: `No se pudo generar el enigma de La Llave con Gemini: ${errMessage}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error interno del servidor.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Ruta API no encontrada.' });
+  });
+
+  // Periodically prune stale rooms older than 24h
+  setInterval(() => {
+    const cutoff = Date.now() - 1000 * 60 * 60 * 24;
+    let pruned = false;
+    for (const [pin, r] of Object.entries(studioStore.rooms)) {
+      if (r.updatedAt < cutoff) {
+        delete studioStore.rooms[pin];
+        pruned = true;
+      }
+    }
+    if (pruned) schedulePersistStore();
+  }, 60 * 60 * 1000).unref?.();
 
   if (!IS_PROD) {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';

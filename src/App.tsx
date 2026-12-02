@@ -16,6 +16,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import appIconImg from './assets/images/cifras_letras_icon_1796241510090.jpg';
 import { AuthModal } from './components/AuthModal';
 import { ChallengesHub } from './components/ChallengesHub';
 import { DailyChallengeView } from './components/DailyChallengeView';
@@ -447,6 +448,8 @@ export default function App() {
   const showGamePage =
     !showIntro && activePage === 'game' && stagePhase === 'idle';
 
+  const isEcoMode = settings.cpuEfficiencyProfile !== 'balanced';
+
   const rootVisualClasses = [
     'min-h-screen flex flex-col bg-[#070D19] text-slate-100 studio-backdrop overflow-x-hidden',
     `studio-theme-${settings.studioTheme}`,
@@ -461,18 +464,21 @@ export default function App() {
       : settings.glassBlurIntensity === 'soft'
         ? 'blur-mode-soft'
         : '',
+    settings.disableHeavyShadows || isEcoMode ? 'cpu-eco-shadows' : '',
+    settings.reducedMotion || isEcoMode ? 'cpu-eco-animations' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   return (
-    <MotionConfig reducedMotion={settings.reducedMotion ? 'always' : 'user'}>
+    <MotionConfig reducedMotion={settings.reducedMotion || isEcoMode ? 'always' : 'user'}>
       <div className={rootVisualClasses}>
       <AnimatePresence>
         {showIntro && (
           <IntroSplash
             volume={settings.volume}
             soundEnabled={settings.soundEnabled}
+            disableVideo={settings.disableBackgroundVideo}
             onFinish={handleFinishIntro}
           />
         )}
@@ -528,13 +534,23 @@ export default function App() {
                       scale: 1,
                       transition: { type: 'spring', stiffness: 340, damping: 15, delay: 0.14 },
                     }}
-                    className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/60 flex items-center justify-center font-display font-black text-cyan-300 text-base tracking-tight"
+                    className="w-10 h-10 rounded-xl overflow-hidden border border-cyan-400/60 shadow-[0_0_16px_rgba(34,211,238,0.28)] shrink-0 bg-[#070D19]"
                   >
-                    C&amp;L
+                    <img
+                      src={appIconImg}
+                      alt="Cifras y Letras: Plató v4"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
                   </motion.div>
-                  <span className="font-display font-extrabold text-lg sm:text-xl tracking-tight text-white whitespace-nowrap">
-                    Cifras y Letras
-                  </span>
+                  <div className="flex flex-col leading-tight">
+                    <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-white whitespace-nowrap">
+                      Cifras y Letras
+                    </span>
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-[0.18em] text-amber-300 whitespace-nowrap">
+                      Plató v4
+                    </span>
+                  </div>
                 </motion.div>
 
                 <motion.nav
@@ -916,6 +932,7 @@ export default function App() {
           <GamePage
             key="dedicated-game-page-shell"
             initialMode={selectedMode}
+            onSwitchMode={setSelectedMode}
             settings={settings}
             onOpenSettings={() => setSettingsOpen(true)}
             onChangeVolume={(volume) =>

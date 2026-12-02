@@ -1,9 +1,59 @@
-import { type AvatarColor, getSessionBearerToken } from '../contexts/AuthContext';
+import {
+  type AvatarColor,
+  getSessionBearerToken,
+  getSessionUserUid,
+} from '../contexts/AuthContext';
 import { generateCifrasRound, solveCifras } from './cifras';
-import { dictionaryEngine } from './dictionary';
+import { dictionaryEngine, normalizeWord } from './dictionary';
 import type { GamePhase } from './storage';
 
 export type RoomStatus = 'lobby' | 'playing' | 'round_results' | 'finished';
+export type MultiplayerFormatMode = 'alterno' | 'cifras' | 'letras';
+export type TeamId = 'A' | 'B';
+export type ReactionSoundCue = 'gong' | 'combo' | 'tile';
+
+export interface RoomChatMessage {
+  id: string;
+  uid: string;
+  displayName: string;
+  avatarColor: AvatarColor;
+  text: string;
+  timestampMs: number;
+  system?: boolean;
+}
+
+export interface RoomReaction {
+  id: string;
+  uid: string;
+  displayName: string;
+  emoji: string;
+  soundCue?: ReactionSoundCue;
+  timestampMs: number;
+}
+
+export interface RoomRoundSummary {
+  roundIndex: number;
+  phase: GamePhase;
+  challengeLabel: string;
+  bestPossible: string;
+  winnerName: string;
+  winnerPoints: number;
+  doubled: boolean;
+}
+
+export interface PublicRoomSummary {
+  roomPin: string;
+  title: string;
+  hostName: string;
+  status: RoomStatus;
+  formatMode: MultiplayerFormatMode;
+  teamMode: boolean;
+  doubleFinalRound: boolean;
+  playerCount: number;
+  roundIndex: number;
+  totalRounds: number;
+  updatedAt: number;
+}
 
 export interface MultiplayerRoom {
   roomPin: string;
@@ -22,6 +72,15 @@ export interface MultiplayerRoom {
   numbers: number[];
   letters: string[];
   bestPossible: string;
+  isPublic?: boolean;
+  formatMode?: MultiplayerFormatMode;
+  teamMode?: boolean;
+  speedBonusEnabled?: boolean;
+  doubleFinalRound?: boolean;
+  extensionsUsed?: number;
+  chat?: RoomChatMessage[];
+  reactions?: RoomReaction[];
+  roundHistory?: RoomRoundSummary[];
 }
 
 export interface RoomPlayer {
@@ -29,6 +88,7 @@ export interface RoomPlayer {
   roomPin: string;
   hostUid: string;
   displayName: string;
+  photoURL?: string;
   avatarColor: AvatarColor;
   score: number;
   lastRoundPoints: number;
@@ -36,6 +96,11 @@ export interface RoomPlayer {
   lastRoundDetail: string;
   lastSubmittedRound: number;
   streak: number;
+  ready?: boolean;
+  team?: TeamId;
+  lastSeenAtMs?: number;
+  exactCount?: number;
+  bestWord?: string;
 }
 
 export interface RoomSubmission {
@@ -51,11 +116,45 @@ export interface RoomSubmission {
   elapsedMs: number;
 }
 
-interface RoomSnapshotPayload {
+export interface RoomSnapshotPayload {
+  serverNowMs?: number;
   room: MultiplayerRoom;
   players: RoomPlayer[];
   mySubmission: RoomSubmission | null;
   hostSubmissions: RoomSubmission[];
+  answeredUids?: string[];
+}
+
+class MpApiError extends Error {
+  status: number;
+  isStaticFallbackEligible: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    isStaticFallbackEligible: boolean,
+  ) {
+    super(message);
+    this.status = status;
+    this.isStaticFallbackEligible = isStaticFallbackEligible;
+  }
+}
+
+export function resolvePhaseForMode(
+  formatMode: MultiplayerFormatMode | undefined,
+  roundIndex: number,
+): GamePhase {
+  if (formatMode === 'cifras') return 'cifras';
+  if (formatMode === 'letras') return 'letras';
+  return roundIndex % 2 === 0 ? 'cifras' : 'letras';
+}
+
+function resolveActiveUid(overrideUid?: string): string {
+  if (overrideUid) return overrideUid;
+  const ctxUid = getSessionUserUid();
+  if (ctxUid) return ctxUid;
+  const tok = getSessionBearerToken();
+  return tok ? `usr_${tok.slice(0, 16)}` : 'anon';
 }
 
 // Local storage & BroadcastChannel fallback when running on static hosting or offline
@@ -63,6 +162,7 @@ interface LocalMultiplayerData {
   room: MultiplayerRoom;
   players: RoomPlayer[];
   submissions: Record<string, RoomSubmission>;
+  updatedAt?: number;
 }
 
 const LOCAL_MP_PREFIX = 'cyl_mp_room_';
@@ -78,12 +178,13 @@ function getLocalRoomData(pin: string): LocalMultiplayerData | null {
 }
 
 function saveLocalRoomData(pin: string, data: LocalMultiplayerData): void {
+  const stamped: LocalMultiplayerData = { ...data, updatedAt: Date.now() };
   try {
-    localStorage.setItem(`${LOCAL_MP_PREFIX}${pin}`, JSON.stringify(data));
+    localStorage.setItem(`${LOCAL_MP_PREFIX}${pin}`, JSON.stringify(stamped));
   } catch {
     // Ignore storage limits
   }
-  broadcastLocalRoomSync(pin, data);
+  broadcastLocalRoomSync(pin, stamped);
 }
 
 function getBroadcastChannel(pin: string): BroadcastChannel | null {
@@ -100,17 +201,33 @@ function getBroadcastChannel(pin: string): BroadcastChannel | null {
   return bc;
 }
 
-function buildLocalSnapshot(data: LocalMultiplayerData, uid: string): RoomSnapshotPayload {
-  const isHost = data.room.hostUid === uid || data.players.some((p) => p.hostUid === uid);
+function buildLocalSnapshot(
+  data: LocalMultiplayerData,
+  uid: string,
+): RoomSnapshotPayload {
+  const isHost = data.room.hostUid === uid;
   const hostSubs = isHost
-    ? Object.values(data.submissions).filter((s) => s.roundIndex === data.room.roundIndex)
+    ? Object.values(data.submissions).filter(
+        (s) => s.roundIndex === data.room.roundIndex,
+      )
     : [];
+  const answeredUids = Object.values(data.submissions)
+    .filter((s) => s.roundIndex === data.room.roundIndex)
+    .map((s) => s.uid);
   const mySub = data.submissions[`${data.room.roundIndex}_${uid}`] ?? null;
+  const sortedPlayers = [...data.players].sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.streak - a.streak ||
+      a.displayName.localeCompare(b.displayName, 'es'),
+  );
   return {
+    serverNowMs: Date.now(),
     room: data.room,
-    players: data.players,
+    players: sortedPlayers,
     mySubmission: mySub,
     hostSubmissions: hostSubs,
+    answeredUids,
   };
 }
 
@@ -125,13 +242,13 @@ function broadcastLocalRoomSync(pin: string, data: LocalMultiplayerData): void {
   }
   const channel = activeChannels.get(pin);
   if (channel) {
-    const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
-    notifyChannel(channel, buildLocalSnapshot(data, myUid));
+    notifyChannel(channel, buildLocalSnapshot(data, resolveActiveUid()));
   }
 }
 
 async function mpFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getSessionBearerToken();
+  const uid = getSessionUserUid();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) ?? {}),
@@ -139,10 +256,33 @@ async function mpFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(url, { ...options, headers });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (uid) {
+    headers['X-User-Uid'] = uid;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch {
+    throw new MpApiError('Error de conexión con el servidor multijugador.', 0, true);
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const data = (isJson ? await res.json().catch(() => ({})) : {}) as T & {
+    error?: string;
+  };
+
   if (!res.ok) {
-    throw new Error(data.error || `Error multijugador (${res.status})`);
+    const staticEligible =
+      res.status === 405 ||
+      res.status === 501 ||
+      (res.status === 404 && !isJson);
+    throw new MpApiError(
+      data.error || `Error multijugador (${res.status})`,
+      res.status,
+      staticEligible,
+    );
   }
   return data;
 }
@@ -151,22 +291,26 @@ async function mpFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
 interface RoomStreamChannel {
   roomPin: string;
   latest: RoomSnapshotPayload | null;
-  listeners: Set<(snap: RoomSnapshotPayload) => void>;
+  listeners: Set<(snap: RoomSnapshotPayload | null) => void>;
   abortCtrl: AbortController;
   pollTimer: number | null;
   closed: boolean;
+  pollIntervalMs: number;
 }
 
 const activeChannels = new Map<string, RoomStreamChannel>();
 
-function notifyChannel(channel: RoomStreamChannel, snap: RoomSnapshotPayload): void {
+function notifyChannel(
+  channel: RoomStreamChannel,
+  snap: RoomSnapshotPayload | null,
+): void {
   channel.latest = snap;
   for (const fn of channel.listeners) {
     fn(snap);
   }
 }
 
-function getOrStartChannel(roomPin: string): RoomStreamChannel {
+function getOrStartChannel(roomPin: string, pollIntervalMs = 3000): RoomStreamChannel {
   const existing = activeChannels.get(roomPin);
   if (existing && !existing.closed) {
     return existing;
@@ -179,16 +323,18 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
     abortCtrl: new AbortController(),
     pollTimer: null,
     closed: false,
+    pollIntervalMs,
   };
   activeChannels.set(roomPin, channel);
 
-  // Listen to local BroadcastChannel for tab-to-tab multiplayer
   const bc = getBroadcastChannel(roomPin);
   if (bc) {
     bc.onmessage = (e) => {
       if (e.data && e.data.pin === roomPin && e.data.data) {
-        const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
-        notifyChannel(channel, buildLocalSnapshot(e.data.data, myUid));
+        notifyChannel(
+          channel,
+          buildLocalSnapshot(e.data.data, resolveActiveUid()),
+        );
       }
     };
   }
@@ -196,13 +342,19 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
   const connectStream = async () => {
     while (!channel.closed) {
       const token = getSessionBearerToken();
+      const uid = getSessionUserUid();
       if (!token) {
         await new Promise((r) => setTimeout(r, 800));
         continue;
       }
       try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${token}`,
+        };
+        if (uid) headers['X-User-Uid'] = uid;
+
         const res = await fetch(`/api/multiplayer/rooms/${roomPin}/stream`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
           signal: channel.abortCtrl.signal,
         });
         if (!res.ok || !res.body) {
@@ -243,7 +395,6 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
     }
   };
 
-  // Initial immediate snapshot fetch + keepalive fallback poll every 3s
   const fetchSnapshot = async () => {
     if (channel.closed) return;
     try {
@@ -251,12 +402,23 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
         `/api/multiplayer/rooms/${roomPin}/state`,
       );
       notifyChannel(channel, snap);
-    } catch {
-      // Local storage fallback for static hosting
+    } catch (err) {
+      if (
+        err instanceof MpApiError &&
+        !err.isStaticFallbackEligible &&
+        err.status === 404
+      ) {
+        const local = getLocalRoomData(roomPin);
+        if (local) {
+          notifyChannel(channel, buildLocalSnapshot(local, resolveActiveUid()));
+        } else if (channel.latest !== null) {
+          notifyChannel(channel, null);
+        }
+        return;
+      }
       const local = getLocalRoomData(roomPin);
       if (local) {
-        const myUid = getSessionBearerToken() ? `usr_${getSessionBearerToken()?.slice(0, 16)}` : 'anon';
-        notifyChannel(channel, buildLocalSnapshot(local, myUid));
+        notifyChannel(channel, buildLocalSnapshot(local, resolveActiveUid()));
       }
     }
   };
@@ -265,16 +427,17 @@ function getOrStartChannel(roomPin: string): RoomStreamChannel {
   void connectStream();
   channel.pollTimer = window.setInterval(() => {
     void fetchSnapshot();
-  }, 3000);
+  }, channel.pollIntervalMs);
 
   return channel;
 }
 
 function addChannelListener(
   roomPin: string,
-  listener: (snap: RoomSnapshotPayload) => void,
+  listener: (snap: RoomSnapshotPayload | null) => void,
+  pollIntervalMs = 3000,
 ): () => void {
-  const channel = getOrStartChannel(roomPin);
+  const channel = getOrStartChannel(roomPin, pollIntervalMs);
   channel.listeners.add(listener);
   if (channel.latest) {
     listener(channel.latest);
@@ -292,6 +455,51 @@ function addChannelListener(
   };
 }
 
+export async function listPublicRooms(): Promise<PublicRoomSummary[]> {
+  try {
+    const res = await mpFetch<{ rooms: PublicRoomSummary[] }>(
+      '/api/multiplayer/rooms',
+    );
+    return Array.isArray(res.rooms) ? res.rooms : [];
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      return [];
+    }
+    const list: PublicRoomSummary[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(LOCAL_MP_PREFIX)) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as LocalMultiplayerData;
+        if (
+          parsed?.room &&
+          parsed.room.isPublic !== false &&
+          parsed.room.status !== 'finished'
+        ) {
+          list.push({
+            roomPin: parsed.room.roomPin,
+            title: parsed.room.title,
+            hostName: parsed.room.hostName,
+            status: parsed.room.status,
+            formatMode: parsed.room.formatMode ?? 'alterno',
+            teamMode: Boolean(parsed.room.teamMode),
+            doubleFinalRound: Boolean(parsed.room.doubleFinalRound),
+            playerCount: parsed.players.length,
+            roundIndex: parsed.room.roundIndex,
+            totalRounds: parsed.room.totalRounds,
+            updatedAt: parsed.updatedAt ?? Date.now(),
+          });
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+}
+
 export async function createMultiplayerRoom(params: {
   hostUid: string;
   hostName: string;
@@ -300,7 +508,19 @@ export async function createMultiplayerRoom(params: {
   cifrasSeconds: number;
   letrasSeconds: number;
   avatarColor: AvatarColor;
+  photoURL?: string;
+  isPublic?: boolean;
+  formatMode?: MultiplayerFormatMode;
+  teamMode?: boolean;
+  speedBonusEnabled?: boolean;
+  doubleFinalRound?: boolean;
 }): Promise<string> {
+  const formatMode: MultiplayerFormatMode = params.formatMode ?? 'alterno';
+  const isPublic = params.isPublic !== false;
+  const teamMode = params.teamMode === true;
+  const speedBonusEnabled = params.speedBonusEnabled !== false;
+  const doubleFinalRound = params.doubleFinalRound === true;
+
   try {
     const res = await mpFetch<{ roomPin: string } & RoomSnapshotPayload>(
       '/api/multiplayer/rooms',
@@ -313,13 +533,21 @@ export async function createMultiplayerRoom(params: {
           cifrasSeconds: params.cifrasSeconds,
           letrasSeconds: params.letrasSeconds,
           avatarColor: params.avatarColor,
+          isPublic,
+          formatMode,
+          teamMode,
+          speedBonusEnabled,
+          doubleFinalRound,
         }),
       },
     );
     return res.roomPin;
-  } catch {
-    // 405 Method Not Allowed / Static deploy fallback
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
     const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const now = Date.now();
     const room: MultiplayerRoom = {
       roomPin: pin,
       hostUid: params.hostUid,
@@ -328,7 +556,7 @@ export async function createMultiplayerRoom(params: {
       status: 'lobby',
       totalRounds: params.totalRounds,
       roundIndex: 0,
-      roundPhase: 'cifras',
+      roundPhase: resolvePhaseForMode(formatMode, 0),
       cifrasSeconds: params.cifrasSeconds,
       letrasSeconds: params.letrasSeconds,
       roundStartedAtMs: 0,
@@ -337,12 +565,32 @@ export async function createMultiplayerRoom(params: {
       numbers: [],
       letters: [],
       bestPossible: '',
+      isPublic,
+      formatMode,
+      teamMode,
+      speedBonusEnabled,
+      doubleFinalRound,
+      extensionsUsed: 0,
+      chat: [
+        {
+          id: `sys_${now}`,
+          uid: 'system',
+          displayName: 'Plató TV',
+          avatarColor: 'amber',
+          text: `${params.hostName} ha abierto el plató (${pin}).`,
+          timestampMs: now,
+          system: true,
+        },
+      ],
+      reactions: [],
+      roundHistory: [],
     };
     const player: RoomPlayer = {
       uid: params.hostUid,
       roomPin: pin,
       hostUid: params.hostUid,
       displayName: params.hostName,
+      photoURL: params.photoURL,
       avatarColor: params.avatarColor,
       score: 0,
       lastRoundPoints: 0,
@@ -350,6 +598,11 @@ export async function createMultiplayerRoom(params: {
       lastRoundDetail: '',
       lastSubmittedRound: -1,
       streak: 0,
+      ready: true,
+      team: 'A',
+      lastSeenAtMs: now,
+      exactCount: 0,
+      bestWord: '',
     };
     saveLocalRoomData(pin, { room, players: [player], submissions: {} });
     return pin;
@@ -361,6 +614,7 @@ export async function joinMultiplayerRoom(params: {
   uid: string;
   displayName: string;
   avatarColor: AvatarColor;
+  photoURL?: string;
 }): Promise<MultiplayerRoom> {
   const pin = params.roomPin.replace(/\D/g, '').slice(0, 6);
   if (!/^[0-9]{6}$/.test(pin)) {
@@ -378,37 +632,25 @@ export async function joinMultiplayerRoom(params: {
       },
     );
     return snap.room;
-  } catch {
-    // Local / static fallback
-    let localData = getLocalRoomData(pin);
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const localData = getLocalRoomData(pin);
     if (!localData) {
-      const room: MultiplayerRoom = {
-        roomPin: pin,
-        hostUid: params.uid,
-        hostName: params.displayName,
-        title: `Sala ${pin}`,
-        status: 'lobby',
-        totalRounds: 6,
-        roundIndex: 0,
-        roundPhase: 'cifras',
-        cifrasSeconds: 40,
-        letrasSeconds: 30,
-        roundStartedAtMs: 0,
-        roundEndsAtMs: 0,
-        target: 0,
-        numbers: [],
-        letters: [],
-        bestPossible: '',
-      };
-      localData = { room, players: [], submissions: {} };
+      throw new Error(`No existe ninguna sala activa con el PIN ${pin}.`);
     }
     const exists = localData.players.find((p) => p.uid === params.uid);
+    const now = Date.now();
     if (!exists) {
+      const countA = localData.players.filter((p) => p.team !== 'B').length;
+      const countB = localData.players.filter((p) => p.team === 'B').length;
       localData.players.push({
         uid: params.uid,
         roomPin: pin,
         hostUid: localData.room.hostUid,
         displayName: params.displayName,
+        photoURL: params.photoURL,
         avatarColor: params.avatarColor,
         score: 0,
         lastRoundPoints: 0,
@@ -416,7 +658,24 @@ export async function joinMultiplayerRoom(params: {
         lastRoundDetail: '',
         lastSubmittedRound: -1,
         streak: 0,
+        ready: false,
+        team: countA <= countB ? 'A' : 'B',
+        lastSeenAtMs: now,
+        exactCount: 0,
+        bestWord: '',
       });
+      localData.room.chat = [
+        ...(localData.room.chat ?? []),
+        {
+          id: `sys_${now}`,
+          uid: 'system',
+          displayName: 'Plató TV',
+          avatarColor: 'amber' as AvatarColor,
+          text: `${params.displayName} se ha unido al plató.`,
+          timestampMs: now,
+          system: true,
+        },
+      ].slice(-40);
       saveLocalRoomData(pin, localData);
     }
     return localData.room;
@@ -431,7 +690,10 @@ export async function leaveMultiplayerRoom(
   if (!pin) return;
   try {
     await mpFetch(`/api/multiplayer/rooms/${pin}/leave`, { method: 'DELETE' });
-  } catch {
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      return;
+    }
     const local = getLocalRoomData(pin);
     if (local) {
       local.players = local.players.filter((p) => p.uid !== uid);
@@ -440,11 +702,152 @@ export async function leaveMultiplayerRoom(
   }
 }
 
+export async function kickRoomPlayer(
+  roomPin: string,
+  targetUid: string,
+): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/players/${targetUid}`, {
+      method: 'DELETE',
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      local.players = local.players.filter((p) => p.uid !== targetUid);
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
+export async function toggleRoomReadyOrTeam(
+  roomPin: string,
+  uid: string,
+  opts: { ready?: boolean; team?: TeamId },
+): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/ready`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      const target = local.players.find((p) => p.uid === uid);
+      if (target) {
+        if (typeof opts.ready === 'boolean') target.ready = opts.ready;
+        if (opts.team === 'A' || opts.team === 'B') target.team = opts.team;
+        target.lastSeenAtMs = Date.now();
+        saveLocalRoomData(roomPin, local);
+      }
+    }
+  }
+}
+
+export async function sendRoomChatMessage(
+  roomPin: string,
+  uid: string,
+  displayName: string,
+  avatarColor: AvatarColor,
+  text: string,
+): Promise<void> {
+  const clean = text.trim().slice(0, 160);
+  if (!clean) return;
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ text: clean }),
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      const now = Date.now();
+      local.room.chat = [
+        ...(local.room.chat ?? []),
+        {
+          id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          uid,
+          displayName,
+          avatarColor,
+          text: clean,
+          timestampMs: now,
+        },
+      ].slice(-40);
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
+export async function sendRoomReaction(
+  roomPin: string,
+  uid: string,
+  displayName: string,
+  emoji: string,
+  soundCue?: ReactionSoundCue,
+): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/reaction`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji, soundCue }),
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      return;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      const now = Date.now();
+      local.room.reactions = [
+        ...(local.room.reactions ?? []).filter((r) => now - r.timestampMs < 20_000),
+        {
+          id: `rx_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          uid,
+          displayName,
+          emoji,
+          soundCue,
+          timestampMs: now,
+        },
+      ].slice(-18);
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
+export async function extendRoomRoundTimer(roomPin: string): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/timer`, {
+      method: 'POST',
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local && local.room.status === 'playing') {
+      const used = local.room.extensionsUsed ?? 0;
+      if (used >= 2) {
+        throw new Error('Límite de prórrogas alcanzado en esta ronda.');
+      }
+      local.room.extensionsUsed = used + 1;
+      local.room.roundEndsAtMs = Math.max(Date.now(), local.room.roundEndsAtMs) + 15_000;
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
 export async function startNextRoomRound(
   room: MultiplayerRoom,
   nextRoundIndex: number,
 ): Promise<void> {
-  const phase: GamePhase = nextRoundIndex % 2 === 0 ? 'cifras' : 'letras';
+  const phase = resolvePhaseForMode(room.formatMode, nextRoundIndex);
   let target = 0;
   let numbers: number[] = [];
   let letters: string[] = [];
@@ -468,17 +871,24 @@ export async function startNextRoomRound(
         letters,
       }),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
     const local = getLocalRoomData(room.roomPin);
     if (local) {
       const now = Date.now();
-      const dur = (phase === 'cifras' ? local.room.cifrasSeconds : local.room.letrasSeconds) * 1000;
+      const dur =
+        (phase === 'cifras' ? local.room.cifrasSeconds : local.room.letrasSeconds) *
+        1000;
       local.room.status = 'playing';
       local.room.roundIndex = nextRoundIndex;
       local.room.roundPhase = phase;
       local.room.target = target;
       local.room.numbers = numbers;
       local.room.letters = letters;
+      local.room.bestPossible = '';
+      local.room.extensionsUsed = 0;
       local.room.roundStartedAtMs = now;
       local.room.roundEndsAtMs = now + dur;
       saveLocalRoomData(room.roomPin, local);
@@ -508,7 +918,10 @@ export async function submitPlayerAnswer(params: {
         elapsedMs: params.elapsedMs,
       }),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
     const local = getLocalRoomData(params.room.roomPin);
     if (local) {
       const subKey = `${params.room.roundIndex}_${params.uid}`;
@@ -566,21 +979,85 @@ export async function finalizeRoomRound(
         speedBonusEnabled,
       }),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
     const local = getLocalRoomData(room.roomPin);
     if (local) {
+      const durationMs = Math.max(
+        1000,
+        (local.room.roundPhase === 'cifras'
+          ? local.room.cifrasSeconds
+          : local.room.letrasSeconds) * 1000,
+      );
+      const isDoubled =
+        Boolean(local.room.doubleFinalRound) &&
+        local.room.roundIndex >= local.room.totalRounds - 1;
+      const multiplier = isDoubled ? 2 : 1;
+
       local.room.status = 'round_results';
       local.room.bestPossible = bestPossible;
+      let winnerName = 'Nadie';
+      let winnerPoints = 0;
+
       for (const p of local.players) {
         const sub = local.submissions[`${local.room.roundIndex}_${p.uid}`];
-        const earned = sub ? sub.points : 0;
+        let earned = 0;
+        let answer = 'Sin respuesta';
+        let detail = 'Tiempo agotado';
+
+        if (sub) {
+          answer = sub.answer;
+          detail = sub.detail;
+          if (sub.points > 0) {
+            const timeRatio = Math.max(0, 1 - sub.elapsedMs / durationMs);
+            const speedBonus = speedBonusEnabled ? Math.round(timeRatio * 5) : 0;
+            earned = (sub.points + speedBonus) * multiplier;
+            if (speedBonus > 0) {
+              detail = `${detail} · +${speedBonus} rapidez`;
+            }
+            if (isDoubled) {
+              detail = `${detail} · ×2 Final`;
+            }
+            if (local.room.roundPhase === 'cifras' && sub.points >= 10) {
+              p.exactCount = (p.exactCount ?? 0) + 1;
+            } else if (local.room.roundPhase === 'letras') {
+              const cleanW = normalizeWord(sub.answer).replace(/[^A-ZÑ]/g, '');
+              if (cleanW.length > (p.bestWord?.length ?? 0)) {
+                p.bestWord = cleanW;
+              }
+            }
+          }
+        }
+
         p.score += earned;
         p.lastRoundPoints = earned;
-        p.lastRoundAnswer = sub ? sub.answer : 'Sin respuesta';
-        p.lastRoundDetail = sub ? sub.detail : 'Tiempo agotado';
+        p.lastRoundAnswer = answer;
+        p.lastRoundDetail = detail;
         p.lastSubmittedRound = local.room.roundIndex;
         p.streak = earned > 0 ? p.streak + 1 : 0;
+        if (earned > winnerPoints) {
+          winnerPoints = earned;
+          winnerName = p.displayName;
+        }
       }
+
+      local.room.roundHistory = [
+        ...(local.room.roundHistory ?? []),
+        {
+          roundIndex: local.room.roundIndex,
+          phase: local.room.roundPhase,
+          challengeLabel:
+            local.room.roundPhase === 'cifras'
+              ? `Objetivo ${local.room.target}`
+              : local.room.letters.join(' '),
+          bestPossible,
+          winnerName,
+          winnerPoints,
+          doubled: isDoubled,
+        },
+      ];
       saveLocalRoomData(room.roomPin, local);
     }
   }
@@ -591,7 +1068,10 @@ export async function finishMultiplayerMatch(roomPin: string): Promise<void> {
     await mpFetch(`/api/multiplayer/rooms/${roomPin}/finish`, {
       method: 'POST',
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
     const local = getLocalRoomData(roomPin);
     if (local) {
       local.room.status = 'finished';
@@ -600,12 +1080,72 @@ export async function finishMultiplayerMatch(roomPin: string): Promise<void> {
   }
 }
 
+export async function rematchMultiplayerRoom(roomPin: string): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/rematch`, {
+      method: 'POST',
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local) {
+      const now = Date.now();
+      local.room.status = 'lobby';
+      local.room.roundIndex = 0;
+      local.room.roundPhase = resolvePhaseForMode(local.room.formatMode, 0);
+      local.room.roundStartedAtMs = 0;
+      local.room.roundEndsAtMs = 0;
+      local.room.target = 0;
+      local.room.numbers = [];
+      local.room.letters = [];
+      local.room.bestPossible = '';
+      local.room.extensionsUsed = 0;
+      local.room.roundHistory = [];
+      local.submissions = {};
+      for (const p of local.players) {
+        p.score = 0;
+        p.lastRoundPoints = 0;
+        p.lastRoundAnswer = '';
+        p.lastRoundDetail = '';
+        p.lastSubmittedRound = -1;
+        p.streak = 0;
+        p.exactCount = 0;
+        p.bestWord = '';
+        p.ready = p.uid === local.room.hostUid;
+      }
+      local.room.chat = [
+        ...(local.room.chat ?? []),
+        {
+          id: `sys_${now}`,
+          uid: 'system',
+          displayName: 'Plató TV',
+          avatarColor: 'amber' as AvatarColor,
+          text: '🔄 ¡El anfitrión ha abierto una revancha en la misma sala!',
+          timestampMs: now,
+          system: true,
+        },
+      ].slice(-40);
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
+export function subscribeToRoomSnapshot(
+  roomPin: string,
+  onSnapshot: (snap: RoomSnapshotPayload | null) => void,
+  pollIntervalMs = 3000,
+): () => void {
+  return addChannelListener(roomPin, onSnapshot, pollIntervalMs);
+}
+
 export function subscribeToRoom(
   roomPin: string,
   onRoom: (room: MultiplayerRoom | null) => void,
 ): () => void {
   return addChannelListener(roomPin, (snap) => {
-    onRoom(snap.room);
+    onRoom(snap ? snap.room : null);
   });
 }
 
@@ -614,17 +1154,21 @@ export function subscribeToRoomPlayers(
   onPlayers: (players: RoomPlayer[]) => void,
 ): () => void {
   return addChannelListener(roomPin, (snap) => {
-    onPlayers(snap.players);
+    onPlayers(snap ? snap.players : []);
   });
 }
 
 export function subscribeToRoomSubmissionsForHost(
   roomPin: string,
-  _hostUid: string,
+  hostUid: string,
   roundIndex: number,
   onSubs: (subs: RoomSubmission[]) => void,
 ): () => void {
   return addChannelListener(roomPin, (snap) => {
+    if (!snap || snap.room.hostUid !== hostUid) {
+      onSubs([]);
+      return;
+    }
     onSubs(snap.hostSubmissions.filter((s) => s.roundIndex === roundIndex));
   });
 }
@@ -632,11 +1176,16 @@ export function subscribeToRoomSubmissionsForHost(
 export function subscribeToMySubmission(
   roomPin: string,
   roundIndex: number,
-  _uid: string,
+  uid: string,
   onSub: (sub: RoomSubmission | null) => void,
 ): () => void {
   return addChannelListener(roomPin, (snap) => {
-    if (snap.mySubmission && snap.mySubmission.roundIndex === roundIndex) {
+    if (
+      snap &&
+      snap.mySubmission &&
+      snap.mySubmission.roundIndex === roundIndex &&
+      (!snap.mySubmission.uid || snap.mySubmission.uid === uid)
+    ) {
       onSub(snap.mySubmission);
     } else {
       onSub(null);

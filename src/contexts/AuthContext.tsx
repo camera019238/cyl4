@@ -5,8 +5,16 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { auth, googleProvider } from '../firebase';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import type { PlayerStats } from '../engine/storage';
 
 export type AvatarColor = 'cyan' | 'amber' | 'emerald' | 'rose' | 'violet';
@@ -17,7 +25,7 @@ export interface StudioAuthUser {
   email: string;
   photoURL?: string;
   emailVerified: boolean;
-  provider: 'email' | 'quick';
+  provider: 'email' | 'quick' | 'google';
 }
 
 export interface CloudUserProfile {
@@ -25,7 +33,7 @@ export interface CloudUserProfile {
   displayName: string;
   email: string;
   photoURL?: string;
-  provider?: 'email' | 'quick';
+  provider?: 'email' | 'quick' | 'google';
   avatarColor: AvatarColor;
   totalPoints: number;
   roundsPlayed: number;
@@ -47,6 +55,7 @@ interface AuthContextValue {
     email: string,
     password: string,
   ) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   updateAvatarColor: (color: AvatarColor) => Promise<void>;
   syncStatsToCloud: (
@@ -57,14 +66,58 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-// Bearer token held strictly in JS memory (never written to localStorage/sessionStorage)
+// Bearer & OAuth tokens held strictly in JS memory (never written to localStorage/sessionStorage)
 let inMemoryAuthToken: string | null = null;
+let inMemoryGoogleAccessToken: string | null = null;
+let inMemoryUserUid: string | null = null;
 
 export function getSessionBearerToken(): string | null {
   return inMemoryAuthToken;
 }
 
+export function getGoogleAccessToken(): string | null {
+  return inMemoryGoogleAccessToken;
+}
+
+export function getSessionUserUid(): string | null {
+  return inMemoryUserUid;
+}
+
+class AuthRequestError extends Error {
+  status: number;
+  isStaticFallbackEligible: boolean;
+
+  constructor(message: string, status: number, isStaticFallbackEligible: boolean) {
+    super(message);
+    this.status = status;
+    this.isStaticFallbackEligible = isStaticFallbackEligible;
+  }
+}
+
 export function formatAuthError(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = String((err as { code?: unknown }).code ?? '');
+    switch (code) {
+      case 'auth/popup-closed-by-user':
+        return 'Cerraste la ventana emergente de Google antes de completar el acceso.';
+      case 'auth/popup-blocked':
+        return 'El navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes e inténtalo de nuevo.';
+      case 'auth/cancelled-popup-request':
+        return 'Se canceló la solicitud anterior de acceso con Google. Inténtalo de nuevo.';
+      case 'auth/unauthorized-domain':
+        return 'Este dominio no está autorizado aún en Firebase Authentication para iniciar sesión con Google.';
+      case 'auth/network-request-failed':
+        return 'Error de red al conectar con Google. Revisa tu conexión e inténtalo de nuevo.';
+      case 'auth/account-exists-with-different-credential':
+        return 'Ya existe una cuenta con ese correo usando otro método de acceso.';
+      case 'auth/operation-not-allowed':
+        return 'El inicio de sesión con Google no está habilitado en el proyecto de Firebase.';
+      case 'auth/too-many-requests':
+        return 'Demasiados intentos seguidos. Espera unos segundos antes de reintentar.';
+      default:
+        break;
+    }
+  }
   if (err instanceof Error && err.message) {
     return err.message;
   }
@@ -82,12 +135,45 @@ async function apiAuthRequest<T>(
   if (inMemoryAuthToken) {
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
-  const res = await fetch(url, { ...options, headers });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (inMemoryUserUid) {
+    headers['X-User-Uid'] = inMemoryUserUid;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch {
+    throw new AuthRequestError(
+      'No se pudo contactar con el servidor.',
+      0,
+      true,
+    );
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const data = (isJson ? await res.json().catch(() => ({})) : {}) as T & {
+    error?: string;
+  };
+
   if (!res.ok) {
-    throw new Error(data.error || `Error del servidor (${res.status})`);
+    const staticEligible =
+      res.status === 405 ||
+      res.status === 501 ||
+      (res.status === 404 && !isJson);
+    throw new AuthRequestError(
+      data.error || `Error del servidor (${res.status})`,
+      res.status,
+      staticEligible,
+    );
   }
   return data;
+}
+
+function normalizeProvider(p?: string): 'email' | 'quick' | 'google' {
+  if (p === 'quick') return 'quick';
+  if (p === 'google') return 'google';
+  return 'email';
 }
 
 function profileToAuthUser(p: CloudUserProfile): StudioAuthUser {
@@ -97,19 +183,35 @@ function profileToAuthUser(p: CloudUserProfile): StudioAuthUser {
     email: p.email,
     photoURL: p.photoURL,
     emailVerified: true,
-    provider: p.provider === 'quick' ? 'quick' : 'email',
+    provider: normalizeProvider(p.provider),
   };
 }
 
-const LOCAL_ACCOUNTS_KEY = 'cyl_auth_accounts_v1';
-const ACTIVE_SESSION_KEY = 'cyl_auth_session_v1';
+const LOCAL_ACCOUNTS_KEY = 'cyl_auth_accounts_v2';
 
 interface StoredLocalAccount {
   uid: string;
   email: string;
   displayName: string;
-  pass: string;
+  salt: string;
+  passHash: string;
   profile: CloudUserProfile;
+}
+
+async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  const enc = new TextEncoder().encode(`${salt}::${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', enc);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function createRandomSalt(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 function getLocalAccounts(): StoredLocalAccount[] {
@@ -129,36 +231,6 @@ function saveLocalAccounts(list: StoredLocalAccount[]): void {
   }
 }
 
-function getStoredActiveSession(): {
-  token: string;
-  profile: CloudUserProfile;
-} | null {
-  try {
-    const raw =
-      sessionStorage.getItem(ACTIVE_SESSION_KEY) ||
-      localStorage.getItem(ACTIVE_SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function setStoredActiveSession(
-  sess: { token: string; profile: CloudUserProfile } | null,
-): void {
-  try {
-    if (!sess) {
-      sessionStorage.removeItem(ACTIVE_SESSION_KEY);
-      localStorage.removeItem(ACTIVE_SESSION_KEY);
-    } else {
-      sessionStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(sess));
-      localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(sess));
-    }
-  } catch {
-    // Ignore quota limits
-  }
-}
-
 function pickAvatarColor(seed: string): AvatarColor {
   const list: AvatarColor[] = ['cyan', 'amber', 'emerald', 'rose', 'violet'];
   let sum = 0;
@@ -169,24 +241,148 @@ function pickAvatarColor(seed: string): AvatarColor {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<StudioAuthUser | null>(null);
   const [profile, setProfile] = useState<CloudUserProfile | null>(null);
-  const [authReady] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const googlePopupBusyRef = useRef(false);
+  const currentProviderRef = useRef<'email' | 'quick' | 'google' | null>(null);
 
   const applySession = useCallback(
     (token: string, nextProfile: CloudUserProfile) => {
       inMemoryAuthToken = token;
+      inMemoryUserUid = nextProfile.uid;
+      currentProviderRef.current = normalizeProvider(nextProfile.provider);
       setProfile(nextProfile);
       setUser(profileToAuthUser(nextProfile));
     },
     [],
   );
 
-  // Restore saved session across page reloads
+  const exchangeGoogleSessionWithBackend = useCallback(
+    async (params: {
+      idToken: string;
+      accessToken?: string | null;
+      fbUid: string;
+      fbDisplayName: string | null;
+      fbEmail: string | null;
+      fbPhotoURL: string | null;
+    }) => {
+      let enrichedName = params.fbDisplayName || '';
+      let enrichedPhoto = params.fbPhotoURL || undefined;
+      let enrichedEmail = params.fbEmail || '';
+
+      if (params.accessToken) {
+        try {
+          const peopleRes = await fetch(
+            'https://people.googleapis.com/v1/people/me?personFields=names,photos,emailAddresses',
+            { headers: { Authorization: `Bearer ${params.accessToken}` } },
+          );
+          if (peopleRes.ok) {
+            const peopleData = (await peopleRes.json()) as {
+              names?: Array<{ displayName?: string }>;
+              photos?: Array<{ url?: string }>;
+              emailAddresses?: Array<{ value?: string }>;
+            };
+            const primaryName = peopleData.names?.[0]?.displayName?.trim();
+            const primaryPhoto = peopleData.photos?.[0]?.url?.trim();
+            const primaryEmail = peopleData.emailAddresses?.[0]?.value?.trim().toLowerCase();
+            if (primaryName) enrichedName = primaryName;
+            if (primaryPhoto) enrichedPhoto = primaryPhoto;
+            if (!enrichedEmail && primaryEmail) enrichedEmail = primaryEmail;
+          }
+        } catch {
+          // Best-effort People API enrichment
+        }
+      }
+
+      try {
+        const res = await apiAuthRequest<{
+          token: string;
+          profile: CloudUserProfile;
+        }>('/api/auth/google', {
+          method: 'POST',
+          body: JSON.stringify({
+            idToken: params.idToken,
+            accessToken: params.accessToken ?? undefined,
+          }),
+        });
+        const mergedProfile: CloudUserProfile = {
+          ...res.profile,
+          provider: 'google',
+          photoURL: res.profile.photoURL || enrichedPhoto,
+          displayName: res.profile.displayName || enrichedName || 'Concursante',
+          email: res.profile.email || enrichedEmail,
+        };
+        applySession(res.token, mergedProfile);
+      } catch (err) {
+        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
+          throw err;
+        }
+        // Static-only host fallback using Firebase-verified identity (never mock data)
+        const uid = `ggl_${params.fbUid}`;
+        const finalName =
+          enrichedName ||
+          (enrichedEmail ? enrichedEmail.split('@')[0] : '') ||
+          'Concursante';
+        const verifiedProfile: CloudUserProfile = {
+          uid,
+          displayName: finalName.slice(0, 40),
+          email: enrichedEmail,
+          photoURL: enrichedPhoto,
+          provider: 'google',
+          avatarColor: pickAvatarColor(uid),
+          totalPoints: 0,
+          roundsPlayed: 0,
+          gamesPlayed: 0,
+          exactCifrasCount: 0,
+          longestWord: '',
+          multiplayerWins: 0,
+        };
+        const token = `cf_tok::${uid}::${Date.now()}`;
+        applySession(token, verifiedProfile);
+      }
+    },
+    [applySession],
+  );
+
+  // Clean legacy persisted bearer token storage and subscribe to Firebase Auth state
   useEffect(() => {
-    const saved = getStoredActiveSession();
-    if (saved && saved.token && saved.profile) {
-      applySession(saved.token, saved.profile);
+    try {
+      sessionStorage.removeItem('cyl_auth_session_v1');
+      localStorage.removeItem('cyl_auth_session_v1');
+      localStorage.removeItem('cyl_auth_accounts_v1');
+    } catch {
+      // Ignore storage cleanup errors
     }
-  }, [applySession]);
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        if (!googlePopupBusyRef.current) {
+          try {
+            const idToken = await fbUser.getIdToken();
+            await exchangeGoogleSessionWithBackend({
+              idToken,
+              accessToken: inMemoryGoogleAccessToken,
+              fbUid: fbUser.uid,
+              fbDisplayName: fbUser.displayName,
+              fbEmail: fbUser.email,
+              fbPhotoURL: fbUser.photoURL,
+            });
+          } catch {
+            // Keep clean unauthenticated state if persisted Firebase token was revoked
+          }
+        }
+      } else if (currentProviderRef.current === 'google') {
+        inMemoryAuthToken = null;
+        inMemoryGoogleAccessToken = null;
+        inMemoryUserUid = null;
+        currentProviderRef.current = null;
+        setUser(null);
+        setProfile(null);
+      }
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, [exchangeGoogleSessionWithBackend]);
 
   const signInQuick = useCallback(
     async (displayName: string, avatarColor?: AvatarColor) => {
@@ -202,8 +398,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify({ displayName: cleanName, avatarColor }),
         });
         applySession(res.token, res.profile);
-        setStoredActiveSession({ token: res.token, profile: res.profile });
-      } catch {
+      } catch (err) {
+        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
+          throw err;
+        }
         // Fallback for static hosts / 405 Method Not Allowed
         const uid = `usr_qck_${Date.now().toString(36)}`;
         const localProfile: CloudUserProfile = {
@@ -219,9 +417,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           longestWord: '',
           multiplayerWins: 0,
         };
-        const token = `loc_qck_${uid}_${Date.now()}`;
+        const token = `cf_tok::${uid}::${Date.now()}`;
         applySession(token, localProfile);
-        setStoredActiveSession({ token, profile: localProfile });
       }
     },
     [applySession],
@@ -239,20 +436,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify({ email: cleanEmail, password }),
         });
         applySession(res.token, res.profile);
-        setStoredActiveSession({ token: res.token, profile: res.profile });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('incorrectos') || msg.includes('contraseña')) {
+        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
           throw err;
         }
         // Fallback for offline / static host 405
         const accounts = getLocalAccounts();
         const found = accounts.find((a) => a.email === cleanEmail);
-        if (found && found.pass === password) {
-          const token = `loc_jwt_${found.uid}_${Date.now()}`;
-          applySession(token, found.profile);
-          setStoredActiveSession({ token, profile: found.profile });
-          return;
+        if (found) {
+          const candidateHash = await hashLocalPassword(password, found.salt);
+          if (candidateHash === found.passHash) {
+            const token = `cf_tok::${found.uid}::${Date.now()}`;
+            applySession(token, found.profile);
+            return;
+          }
         }
         throw new Error('Correo o contraseña incorrectos.');
       }
@@ -288,24 +485,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }),
         });
         applySession(res.token, res.profile);
-        setStoredActiveSession({ token: res.token, profile: res.profile });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (
-          msg.includes('Ya existe una cuenta') ||
-          msg.includes('contraseña') ||
-          msg.includes('Introduce')
-        ) {
+        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
           throw err;
         }
 
         // Static host / Cloudflare Pages 405 Method Not Allowed fallback
         const accounts = getLocalAccounts();
         if (accounts.some((a) => a.email === cleanEmail)) {
-          throw new Error('Ya existe una cuenta registrada con ese correo electrónico.');
+          throw new Error(
+            'Ya existe una cuenta registrada con ese correo electrónico.',
+          );
         }
 
         const uid = `usr_loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const salt = createRandomSalt();
+        const passHash = await hashLocalPassword(password, salt);
         const localProfile: CloudUserProfile = {
           uid,
           displayName: cleanName,
@@ -324,29 +519,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid,
           email: cleanEmail,
           displayName: cleanName,
-          pass: password,
+          salt,
+          passHash,
           profile: localProfile,
         });
         saveLocalAccounts(accounts);
 
-        const token = `loc_jwt_${uid}_${Date.now()}`;
+        const token = `cf_tok::${uid}::${Date.now()}`;
         applySession(token, localProfile);
-        setStoredActiveSession({ token, profile: localProfile });
       }
     },
     [applySession],
   );
 
+  const signInWithGoogle = useCallback(async () => {
+    googlePopupBusyRef.current = true;
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const fbUser = result.user;
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      inMemoryGoogleAccessToken = credential?.accessToken ?? null;
+      const idToken = await fbUser.getIdToken();
+
+      await exchangeGoogleSessionWithBackend({
+        idToken,
+        accessToken: inMemoryGoogleAccessToken,
+        fbUid: fbUser.uid,
+        fbDisplayName: fbUser.displayName,
+        fbEmail: fbUser.email,
+        fbPhotoURL: fbUser.photoURL,
+      });
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    } finally {
+      googlePopupBusyRef.current = false;
+    }
+  }, [exchangeGoogleSessionWithBackend]);
+
   const logout = useCallback(async () => {
     inMemoryAuthToken = null;
-    setStoredActiveSession(null);
+    inMemoryGoogleAccessToken = null;
+    inMemoryUserUid = null;
+    currentProviderRef.current = null;
     setUser(null);
     setProfile(null);
+    await signOut(auth).catch(() => {});
   }, []);
 
   const updateAvatarColor = useCallback(
     async (color: AvatarColor) => {
-      setProfile((prev) => (prev ? { ...prev, avatarColor: color } : prev));
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, avatarColor: color };
+        setUser(profileToAuthUser(next));
+        return next;
+      });
       if (!inMemoryAuthToken) return;
       try {
         const res = await apiAuthRequest<{ profile: CloudUserProfile }>(
@@ -356,20 +583,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             body: JSON.stringify({ avatarColor: color }),
           },
         );
-        setProfile(res.profile);
-        setUser(profileToAuthUser(res.profile));
-        setStoredActiveSession({ token: inMemoryAuthToken, profile: res.profile });
+        setProfile((prev) => {
+          const merged: CloudUserProfile = {
+            ...res.profile,
+            photoURL: res.profile.photoURL || prev?.photoURL,
+          };
+          setUser(profileToAuthUser(merged));
+          return merged;
+        });
       } catch {
-        // Fallback for local profile
-        if (profile) {
-          const next = { ...profile, avatarColor: color };
-          setProfile(next);
-          setUser(profileToAuthUser(next));
-          setStoredActiveSession({ token: inMemoryAuthToken, profile: next });
-        }
+        // Already updated optimistically in memory for static/offline fallback
       }
     },
-    [profile],
+    [],
   );
 
   const syncStatsToCloud = useCallback(
@@ -390,23 +616,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }),
           },
         );
-        setProfile(res.profile);
-        setStoredActiveSession({ token: inMemoryAuthToken, profile: res.profile });
+        setProfile((prev) => ({
+          ...res.profile,
+          photoURL: res.profile.photoURL || prev?.photoURL,
+        }));
       } catch {
-        // Fallback for local profile
-        const next: CloudUserProfile = {
-          ...profile,
-          totalPoints: stats.totalPoints,
-          roundsPlayed: stats.roundsPlayed,
-          gamesPlayed: stats.gamesPlayed,
-          exactCifrasCount: stats.exactCifrasCount,
-          longestWord: stats.longestWord,
-          multiplayerWins: incrementMultiplayerWin
-            ? profile.multiplayerWins + 1
-            : profile.multiplayerWins,
-        };
-        setProfile(next);
-        setStoredActiveSession({ token: inMemoryAuthToken, profile: next });
+        // Offline / static host fallback
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                totalPoints: stats.totalPoints,
+                roundsPlayed: stats.roundsPlayed,
+                gamesPlayed: stats.gamesPlayed,
+                exactCifrasCount: stats.exactCifrasCount,
+                longestWord: stats.longestWord,
+                multiplayerWins: incrementMultiplayerWin
+                  ? prev.multiplayerWins + 1
+                  : prev.multiplayerWins,
+              }
+            : prev,
+        );
       }
     },
     [profile],
@@ -421,6 +651,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInQuick,
       signInWithEmail,
       registerWithEmail,
+      signInWithGoogle,
       logout,
       updateAvatarColor,
       syncStatsToCloud,
@@ -432,6 +663,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInQuick,
       signInWithEmail,
       registerWithEmail,
+      signInWithGoogle,
       logout,
       updateAvatarColor,
       syncStatsToCloud,

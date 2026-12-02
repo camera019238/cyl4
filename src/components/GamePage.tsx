@@ -30,6 +30,7 @@ import {
 
 interface GamePageProps {
   initialMode: GameMode;
+  onSwitchMode?: (mode: GameMode) => void;
   settings: AppSettings;
   onOpenSettings: () => void;
   onChangeVolume: (volume: number) => void;
@@ -66,6 +67,7 @@ function checkDocumentFullscreen(): boolean {
 
 export function GamePage({
   initialMode,
+  onSwitchMode,
   settings,
   onOpenSettings,
   onChangeVolume,
@@ -585,6 +587,7 @@ export function GamePage({
       <main className="relative z-10 flex-1 px-3 sm:px-6 pt-16 min-[1320px]:pt-7 pb-7">
         <GameArena
           initialMode={initialMode}
+          onSwitchMode={onSwitchMode}
           settings={settings}
           dictStats={dictStats}
           stats={stats}

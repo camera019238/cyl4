@@ -14,10 +14,12 @@ export type SoundEffectType =
   | 'victory'
   | 'defeat'
   | 'wordHit'
-  | 'wildcard';
+  | 'wildcard'
+  | 'cabecera';
 
 const BUTTON_GONG_URL = './assets/aistudio/button-gong_26dfc93d.mp3';
 const INFINITE_LOOP_URL = './assets/aistudio/infinite-loop_8ae8f147.mp3';
+const CABECERA_THEME_URL = './assets/aistudio/cabecera_ff7ddcd8.mp3';
 const ROUND_TRACK_URLS = {
   cifras: './assets/aistudio/Csound_66055636.mp3',
   letras: './assets/aistudio/Lsound_c7ca658e.mp3',
@@ -35,10 +37,12 @@ export type RoundTrackPhase = keyof typeof ROUND_TRACK_URLS;
 class StudioSoundEngine {
   private ctx: AudioContext | null = null;
   private readonly enabled = true;
+  private muted = false;
   private volume = 0.75;
   private speechRate = 1.05;
   private unlockAttached = false;
   private gongAudio: HTMLAudioElement | null = null;
+  private cabeceraAudio: HTMLAudioElement | null = null;
   private roundAudios: Partial<Record<RoundTrackPhase, HTMLAudioElement>> = {};
   private infiniteLoopAudio: HTMLAudioElement | null = null;
   private roundAudioPhase: RoundTrackPhase | null = null;
@@ -51,11 +55,49 @@ class StudioSoundEngine {
   }
 
   private getNormalVolume(): number {
+    if (this.muted) return 0;
     return Math.max(0.2, Math.min(1, this.volume));
   }
 
   private getInfiniteLoopVolume(): number {
-    return Math.max(0.03, Math.min(0.14, this.getNormalVolume() * 0.14));
+    if (this.muted) return 0;
+    return Math.max(0.03, Math.min(0.16, this.getNormalVolume() * 0.16));
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.applyAllAudioVolumes();
+    if (muted) {
+      this.stopCabecera();
+    }
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  private applyAllAudioVolumes(): void {
+    const normalVol = this.getNormalVolume();
+    if (this.gongAudio) {
+      this.gongAudio.volume = normalVol;
+      this.gongAudio.muted = this.muted;
+    }
+    if (this.cabeceraAudio) {
+      this.cabeceraAudio.volume = normalVol * 0.85;
+      this.cabeceraAudio.muted = this.muted;
+    }
+    if (this.roundAudios.cifras) {
+      this.roundAudios.cifras.volume = normalVol;
+      this.roundAudios.cifras.muted = this.muted;
+    }
+    if (this.roundAudios.letras) {
+      this.roundAudios.letras.volume = normalVol;
+      this.roundAudios.letras.muted = this.muted;
+    }
+    if (this.infiniteLoopAudio) {
+      this.infiniteLoopAudio.volume = this.getInfiniteLoopVolume();
+      this.infiniteLoopAudio.muted = this.muted;
+    }
   }
 
   private createAudio(src: string, initialVolume = this.getNormalVolume()): HTMLAudioElement | null {
@@ -64,6 +106,7 @@ class StudioSoundEngine {
       const audio = new Audio(src);
       audio.preload = 'auto';
       audio.volume = initialVolume;
+      audio.muted = this.muted;
       return audio;
     } catch {
       return null;
@@ -75,6 +118,16 @@ class StudioSoundEngine {
       this.gongAudio = this.createAudio(BUTTON_GONG_URL, this.getNormalVolume());
     }
     return this.gongAudio;
+  }
+
+  private getCabeceraAudio(): HTMLAudioElement | null {
+    if (!this.cabeceraAudio) {
+      this.cabeceraAudio = this.createAudio(
+        CABECERA_THEME_URL,
+        this.getNormalVolume() * 0.85,
+      );
+    }
+    return this.cabeceraAudio;
   }
 
   private getRoundAudio(phase: RoundTrackPhase): HTMLAudioElement | null {
@@ -106,6 +159,7 @@ class StudioSoundEngine {
         void ctx.resume().catch(() => undefined);
       }
       this.getGongAudio();
+      this.getCabeceraAudio();
       this.getRoundAudio('cifras');
       this.getRoundAudio('letras');
       this.getInfiniteLoopAudio();
@@ -120,19 +174,7 @@ class StudioSoundEngine {
     const safeVol = Number.isFinite(volume) ? volume : 0.75;
     this.volume = Math.max(0.2, Math.min(1, safeVol));
     this.speechRate = Math.max(0.75, Math.min(1.5, speechRate));
-    const normalVol = this.getNormalVolume();
-    if (this.gongAudio) {
-      this.gongAudio.volume = normalVol;
-    }
-    if (this.roundAudios.cifras) {
-      this.roundAudios.cifras.volume = normalVol;
-    }
-    if (this.roundAudios.letras) {
-      this.roundAudios.letras.volume = normalVol;
-    }
-    if (this.infiniteLoopAudio) {
-      this.infiniteLoopAudio.volume = this.getInfiniteLoopVolume();
-    }
+    this.applyAllAudioVolumes();
   }
 
   private ensureContext(): AudioContext | null {
@@ -152,9 +194,11 @@ class StudioSoundEngine {
   }
 
   private playGongFile(): boolean {
+    if (this.muted) return true;
     const audio = this.getGongAudio();
     if (!audio) return false;
     try {
+      audio.muted = this.muted;
       audio.volume = this.getNormalVolume();
       audio.currentTime = 0;
       const p = audio.play();
@@ -167,6 +211,41 @@ class StudioSoundEngine {
     } catch {
       return false;
     }
+  }
+
+  playCabecera(loop = false): boolean {
+    if (this.muted) return false;
+    const audio = this.getCabeceraAudio();
+    if (!audio) return false;
+    try {
+      audio.muted = this.muted;
+      audio.loop = loop;
+      audio.volume = this.getNormalVolume() * 0.85;
+      audio.currentTime = 0;
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  stopCabecera(): void {
+    const audio = this.cabeceraAudio;
+    if (!audio) return;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore stop errors
+    }
+  }
+
+  stopAllAudio(): void {
+    this.stopRoundTrack();
+    this.stopCabecera();
   }
 
   private playFallbackGongSynth(): void {
@@ -243,8 +322,20 @@ class StudioSoundEngine {
     configuredDuration: number;
     isRoundActive: boolean;
     isPaused: boolean;
+    playTensionBeforeCountdown?: boolean;
   }): void {
-    const { phase, timeLeft, configuredDuration, isRoundActive, isPaused } = params;
+    const {
+      phase,
+      timeLeft,
+      configuredDuration,
+      isRoundActive,
+      isPaused,
+      playTensionBeforeCountdown = false,
+    } = params;
+    if (this.muted) {
+      this.stopRoundTrack();
+      return;
+    }
     if (!isRoundActive || (configuredDuration > 0 && timeLeft <= 0)) {
       if (this.finishingCountdownTrack) {
         return;
@@ -263,8 +354,11 @@ class StudioSoundEngine {
     const trackLen = ROUND_TRACK_DURATION_SECONDS[phase];
     const isInfiniteLoopMode = INFINITE_LOOP_MODES.has(configuredDuration);
     const shouldPlayFinalTrack =
-      !isInfiniteLoopMode && configuredDuration > 0 && timeLeft <= trackLen;
-    const shouldPlayInfiniteLoop = isInfiniteLoopMode;
+      (!isInfiniteLoopMode || playTensionBeforeCountdown) &&
+      configuredDuration > 0 &&
+      timeLeft <= trackLen;
+    const shouldPlayInfiniteLoop =
+      isInfiniteLoopMode || (playTensionBeforeCountdown && configuredDuration > 0 && timeLeft > trackLen);
 
     if (shouldPlayFinalTrack) {
       this.stopInfiniteLoopOnly();
@@ -507,9 +601,16 @@ class StudioSoundEngine {
   }
 
   play(type: SoundEffectType): void {
+    if (this.muted) return;
     if (type === 'gong') {
       if (!this.playGongFile()) {
         this.playFallbackGongSynth();
+      }
+      return;
+    }
+    if (type === 'cabecera') {
+      if (!this.playCabecera(false)) {
+        this.play('victory');
       }
       return;
     }

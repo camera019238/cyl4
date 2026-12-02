@@ -148,3 +148,27 @@
   -webkit-backdrop-filter: blur(4px) !important;
 }
 
+.cpu-eco-shadows [class*="backdrop-blur"],
+.cpu-eco-shadows [class*="blur-"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+}
+
+.cpu-eco-shadows .broadcast-card {
+  box-shadow: none !important;
+}
+
+.cpu-eco-shadows .game-tile,
+.cpu-eco-shadows .game-tile-selected,
+.cpu-eco-shadows .game-tile-result {
+  box-shadow: 0 2px #09142b !important;
+}
+
+.cpu-eco-animations *,
+.cpu-eco-animations *::before,
+.cpu-eco-animations *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 80ms !important;
+}

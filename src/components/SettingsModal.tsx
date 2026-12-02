@@ -19,6 +19,7 @@ import {
   Users,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import type { CpuDifficulty } from '../engine/cifras';
 import { exportCloudflarePagesZip } from '../engine/cloudflareExport';
@@ -26,6 +27,7 @@ import type { DictionaryStats } from '../engine/dictionary';
 import { soundEngine, type SoundEffectType } from '../engine/sound';
 import type {
   AppSettings,
+  CpuEfficiencyProfile,
   GlassBlurLevel,
   PlayerStats,
   StudioThemeId,
@@ -57,6 +59,7 @@ type SettingsTabId =
   | 'multijugador'
   | 'audio'
   | 'visual'
+  | 'eficiencia'
   | 'sistema'
   | 'devtools';
 
@@ -69,6 +72,7 @@ const SETTINGS_TABS: {
   { id: 'multijugador', label: 'Salas Multijugador', icon: Users },
   { id: 'audio', label: 'Audio y Locución', icon: Volume2 },
   { id: 'visual', label: 'Plató y Visual', icon: Palette },
+  { id: 'eficiencia', label: 'Eficiencia CPU', icon: Zap },
   { id: 'sistema', label: 'Controles y Datos', icon: SlidersHorizontal },
   { id: 'devtools', label: 'DevTools & Consola', icon: Terminal },
 ];
@@ -161,6 +165,52 @@ export function SettingsModal({
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     soundEngine.play('tick');
     onChangeSettings({ ...settings, [key]: value });
+  };
+
+  const applyCpuProfile = (profile: CpuEfficiencyProfile) => {
+    soundEngine.play('hint');
+    if (profile === 'balanced') {
+      onChangeSettings({
+        ...settings,
+        cpuEfficiencyProfile: 'balanced',
+        glassBlurIntensity: 'full',
+        reducedMotion: false,
+        disableBackgroundVideo: false,
+        disableHeavyShadows: false,
+        throttleTimersAndUi: false,
+        limitFloatingReactions: false,
+        showIntroOnStart: true,
+        ambientMusicEnabled: true,
+      });
+      return;
+    }
+    if (profile === 'chromebook') {
+      onChangeSettings({
+        ...settings,
+        cpuEfficiencyProfile: 'chromebook',
+        glassBlurIntensity: 'none',
+        reducedMotion: true,
+        disableBackgroundVideo: true,
+        disableHeavyShadows: true,
+        throttleTimersAndUi: true,
+        limitFloatingReactions: true,
+        showFpsAndLatencyBadge: false,
+      });
+      return;
+    }
+    onChangeSettings({
+      ...settings,
+      cpuEfficiencyProfile: 'ultra_eco',
+      glassBlurIntensity: 'none',
+      reducedMotion: true,
+      disableBackgroundVideo: true,
+      disableHeavyShadows: true,
+      throttleTimersAndUi: true,
+      limitFloatingReactions: true,
+      showIntroOnStart: false,
+      ambientMusicEnabled: false,
+      showFpsAndLatencyBadge: false,
+    });
   };
 
   const handleExportCloudflareZip = async () => {
@@ -799,7 +849,8 @@ export function SettingsModal({
                       { id: 'wordHit', label: 'Acierto palabra' },
                       { id: 'wildcard', label: 'Comodín' },
                       { id: 'exact', label: 'Exacto' },
-                      { id: 'gong', label: 'Gong' },
+                      { id: 'gong', label: 'Gong (MP3)' },
+                      { id: 'cabecera', label: 'Cabecera TV (MP3)' },
                     ] as { id: SoundEffectType; label: string }[]
                   ).map((fx) => (
                     <button
@@ -980,6 +1031,127 @@ export function SettingsModal({
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === 'eficiencia' && (
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-gradient-to-br from-emerald-950/50 via-slate-950 to-cyan-950/40 border border-emerald-500/40 p-4 sm:p-5 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
+                    <Cpu className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-sm sm:text-base font-extrabold text-white">
+                      Modo Eficiencia de CPU (Chromebook / Equipos Modestos)
+                    </h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Reduce drásticamente el consumo de procesador y tarjeta gráfica integrada eliminando desenfoques, sombras complejas, animaciones continuas, vídeo MP4 inicial y refrescos frecuentes de pantalla.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                  {(
+                    [
+                      {
+                        id: 'balanced',
+                        title: 'Plató Completo',
+                        desc: 'Efectos visuales, vídeo y animaciones al 100%.',
+                        badge: 'Normal',
+                      },
+                      {
+                        id: 'chromebook',
+                        title: 'Modo Chromebook',
+                        desc: 'Sin desenfoques, sin vídeo MP4 y cronómetro ligero.',
+                        badge: 'Recomendado',
+                      },
+                      {
+                        id: 'ultra_eco',
+                        title: 'Ultra Bajo Consumo',
+                        desc: 'Mínimo uso de CPU para Celeron / ARM / batería.',
+                        badge: 'Máx. ahorro',
+                      },
+                    ] as {
+                      id: CpuEfficiencyProfile;
+                      title: string;
+                      desc: string;
+                      badge: string;
+                    }[]
+                  ).map((preset) => {
+                    const active = settings.cpuEfficiencyProfile === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyCpuProfile(preset.id)}
+                        className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
+                          active
+                            ? 'bg-emerald-500/20 border-emerald-400 ring-1 ring-emerald-400/50'
+                            : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-white">
+                            {preset.title}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md ${
+                              active
+                                ? 'bg-emerald-400 text-slate-950'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {preset.badge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {preset.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingToggleRow
+                  label="Desactivar vídeo MP4 en cabecera"
+                  description="Evita decodificar cabecera.mp4 al abrir (usa vista estática ligera con sintonía o acceso directo)."
+                  checked={settings.disableBackgroundVideo}
+                  onChange={(v) => update('disableBackgroundVideo', v)}
+                />
+                <SettingToggleRow
+                  label="Eliminar sombras y desenfoques GPU"
+                  description="Desactiva backdrop-blur, glow y sombras pesadas en fichas y tarjetas."
+                  checked={settings.disableHeavyShadows}
+                  onChange={(v) => update('disableHeavyShadows', v)}
+                />
+                <SettingToggleRow
+                  label="Cronómetro y red de bajo consumo"
+                  description="Espacia los refrescos del reloj a 1s y reduce el sondeo de sala en segundo plano."
+                  checked={settings.throttleTimersAndUi}
+                  onChange={(v) => update('throttleTimersAndUi', v)}
+                />
+                <SettingToggleRow
+                  label="Desactivar reacciones flotantes animadas"
+                  description="Muestra las reacciones del público sin partículas en movimiento."
+                  checked={settings.limitFloatingReactions}
+                  onChange={(v) => update('limitFloatingReactions', v)}
+                />
+                <SettingToggleRow
+                  label="Reducir animaciones de movimiento"
+                  description="Desactiva transiciones Framer Motion y bucles decorativos."
+                  checked={settings.reducedMotion}
+                  onChange={(v) => update('reducedMotion', v)}
+                />
+                <SettingToggleRow
+                  label="Desactivar desenfoque Glass Blur"
+                  description="Fuerza fondos opacos rápidos para evitar repintados lentos en ChromeOS."
+                  checked={settings.glassBlurIntensity === 'none'}
+                  onChange={(v) => update('glassBlurIntensity', v ? 'none' : 'full')}
+                />
+              </div>
             </div>
           )}
 

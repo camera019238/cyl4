@@ -59,8 +59,8 @@ export const GAME_MODES_CATALOG: GameModeCatalogItem[] = [
   {
     id: 'la_llave',
     label: 'La Llave',
-    tag: '3 Llaves',
-    desc: 'Abre las 3 llaves con exactos o palabras de ≥6 letras (+15 pts).',
+    tag: '1 Llave · API',
+    desc: 'Descifra el enigma de la API (solo longitud y definición) para ganar 1 llave y saltar cualquier nivel con sus respuestas.',
     accent: 'amber',
     icon: KeyRound,
   },
