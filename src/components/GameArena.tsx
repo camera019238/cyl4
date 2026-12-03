@@ -59,6 +59,10 @@ import {
   type RoundHistoryEntry,
   type SavedPuzzle,
 } from '../engine/storage';
+import {
+  CountdownClimaxOverlay,
+  getCountdownClimaxStageClass,
+} from './CountdownClimaxOverlay';
 import { StudioTimer } from './StudioTimer';
 
 interface GameArenaProps {
@@ -207,8 +211,18 @@ const VERIFICATION_PHRASES = [
   'Esperando la luz verde de la dirección del programa…',
 ];
 
-type LetrasVerifyState =
+const CIFRAS_VERIFICATION_PHRASES = [
+  'Comprobando operaciones y resultado en el marcador…',
+  'Contrastando tu cifra con el objetivo oficial…',
+  'El jurado revisa cada paso aritmético bajo los focos…',
+  'Momento de máxima tensión en la mesa de cifras…',
+  'Calculando la distancia exacta respecto al objetivo…',
+  '¿Pleno exacto de 10 puntos o aproximación válida?',
+];
+
+type RoundVerifyState =
   | {
+      kind: 'letras';
       status: 'countdown';
       word: string;
       rack: string[];
@@ -217,6 +231,7 @@ type LetrasVerifyState =
       waitingApi: boolean;
     }
   | {
+      kind: 'letras';
       status: 'verdict';
       word: string;
       rack: string[];
@@ -224,6 +239,28 @@ type LetrasVerifyState =
       reason: string;
       apiError?: string;
       apiExtras?: { bestWords?: RackWordMatch[]; cpuPlay?: CpuLetrasPlay };
+    }
+  | {
+      kind: 'cifras';
+      status: 'countdown';
+      submittedValue: number;
+      targetNumber: number;
+      countdown: number;
+      phrase: string;
+      waitingApi: false;
+    }
+  | {
+      kind: 'cifras';
+      status: 'verdict';
+      submittedValue: number;
+      targetNumber: number;
+      diff: number;
+      points: number;
+      label: string;
+      valid: boolean;
+      exact: boolean;
+      reason: string;
+      stepsCount: number;
     };
 
 export function encodePuzzleCode(
@@ -358,8 +395,8 @@ export function GameArena({
   const [copiedCode, setCopiedCode] = useState(false);
   const [savedPuzzleDone, setSavedPuzzleDone] = useState(false);
   const [revealOptimalSolution, setRevealOptimalSolution] = useState(false);
-  const [letrasVerifyState, setLetrasVerifyState] =
-    useState<LetrasVerifyState | null>(null);
+  const [verifyState, setVerifyState] =
+    useState<RoundVerifyState | null>(null);
   const verifyAbortRef = useRef(0);
 
   const isMultiRoundMatch =
@@ -477,7 +514,7 @@ export function GameArena({
   const resetBoardVisuals = useCallback((nextTime: number) => {
     verifyAbortRef.current += 1;
     soundEngine.stopRoundTrack();
-    setLetrasVerifyState(null);
+    setVerifyState(null);
     setIsRoundActive(false);
     setIsPaused(false);
     setAwaitingVowels(false);
@@ -606,6 +643,8 @@ export function GameArena({
       setExtraTimeUsed(false);
       setIsRoundActive(true);
       setIsPaused(false);
+      soundEngine.play('shuffle');
+      soundEngine.play('roundStart');
       soundEngine.startRoundTrack('cifras', roundDuration);
       soundEngine.speak(
         `Prueba de cifras. Objetivo ${tgt}.`,
@@ -639,6 +678,8 @@ export function GameArena({
       setExtraTimeUsed(false);
       setIsRoundActive(true);
       setIsPaused(false);
+      soundEngine.play('shuffle');
+      soundEngine.play('roundStart');
       soundEngine.startRoundTrack('letras', roundDuration);
       soundEngine.speak(
         `Prueba de letras. ${letters.length} fichas disponibles.`,
@@ -1355,7 +1396,7 @@ export function GameArena({
       reason: string,
       apiExtras?: { bestWords?: RackWordMatch[]; cpuPlay?: CpuLetrasPlay },
     ) => {
-      setLetrasVerifyState(null);
+      setVerifyState(null);
       commitRef.current(
         word,
         valid ? word.length : 0,
@@ -1365,6 +1406,83 @@ export function GameArena({
       );
     },
     [],
+  );
+
+  const finishCifrasVerdict = useCallback(
+    (
+      submittedValue: number,
+      points: number,
+      label: string,
+      exact: boolean,
+    ) => {
+      setVerifyState(null);
+      commitRef.current(String(submittedValue), points, label, exact);
+    },
+    [],
+  );
+
+  const runCifrasVerification = useCallback(
+    async (submittedValue: number, target: number, stepsCount: number) => {
+      const checkId = ++verifyAbortRef.current;
+
+      const phrase =
+        CIFRAS_VERIFICATION_PHRASES[
+          Math.floor(Math.random() * CIFRAS_VERIFICATION_PHRASES.length)
+        ];
+
+      const delaySecs = Math.max(0, Math.min(5, settings.geminiVerifyDelay));
+      const countdownSteps =
+        delaySecs > 0
+          ? Array.from({ length: delaySecs }, (_, idx) => delaySecs - idx)
+          : [];
+
+      if (delaySecs > 0) {
+        soundEngine.play('verdictDrumroll');
+      }
+
+      for (const sec of countdownSteps) {
+        if (verifyAbortRef.current !== checkId) return;
+        soundEngine.play('tick');
+        setVerifyState({
+          kind: 'cifras',
+          status: 'countdown',
+          submittedValue,
+          targetNumber: target,
+          countdown: sec,
+          phrase,
+          waitingApi: false,
+        });
+        await new Promise((r) => window.setTimeout(r, 1000));
+      }
+
+      if (verifyAbortRef.current !== checkId) return;
+
+      const diff = Math.abs(submittedValue - target);
+      const scored = scoreCifrasDifference(diff);
+      const exact = diff === 0;
+      const valid = scored.points > 0;
+      const reason = exact
+        ? `Tu resultado (${submittedValue}) coincide exactamente con el objetivo ${target}.`
+        : valid
+          ? `Tu resultado (${submittedValue}) queda a ${diff} ${diff === 1 ? 'unidad' : 'unidades'} del objetivo ${target}.`
+          : `Tu resultado (${submittedValue}) queda a ${diff} del objetivo ${target} (máximo permitido: 10).`;
+
+      soundEngine.play(exact ? 'exact' : valid ? 'win' : 'error');
+      setVerifyState({
+        kind: 'cifras',
+        status: 'verdict',
+        submittedValue,
+        targetNumber: target,
+        diff,
+        points: scored.points,
+        label: scored.label,
+        valid,
+        exact,
+        reason,
+        stepsCount,
+      });
+    },
+    [settings.geminiVerifyDelay],
   );
 
   const runGeminiLetrasVerification = useCallback(
@@ -1382,7 +1500,12 @@ export function GameArena({
           ? Array.from({ length: delaySecs }, (_, idx) => delaySecs - idx)
           : [];
 
-      setLetrasVerifyState({
+      if (delaySecs > 0) {
+        soundEngine.play('verdictDrumroll');
+      }
+
+      setVerifyState({
+        kind: 'letras',
         status: 'countdown',
         word,
         rack,
@@ -1406,7 +1529,8 @@ export function GameArena({
       for (const sec of countdownSteps) {
         if (verifyAbortRef.current !== checkId) return;
         soundEngine.play('tick');
-        setLetrasVerifyState({
+        setVerifyState({
+          kind: 'letras',
           status: 'countdown',
           word,
           rack,
@@ -1418,7 +1542,8 @@ export function GameArena({
       }
 
       if (verifyAbortRef.current !== checkId) return;
-      setLetrasVerifyState({
+      setVerifyState({
+        kind: 'letras',
         status: 'countdown',
         word,
         rack,
@@ -1432,7 +1557,8 @@ export function GameArena({
 
       if (!result.ok) {
         soundEngine.play('error');
-        setLetrasVerifyState({
+        setVerifyState({
+          kind: 'letras',
           status: 'verdict',
           word,
           rack,
@@ -1450,7 +1576,8 @@ export function GameArena({
       soundEngine.play(
         result.valid ? (word.length >= 9 ? 'exact' : 'wordHit') : 'error',
       );
-      setLetrasVerifyState({
+      setVerifyState({
+        kind: 'letras',
         status: 'verdict',
         word,
         rack,
@@ -1655,13 +1782,10 @@ export function GameArena({
 
       if (phase === 'cifras' && targetNumber !== null) {
         if (submittedCifrasTile) {
-          const diff = Math.abs(submittedCifrasTile.val - targetNumber);
-          const scored = scoreCifrasDifference(diff);
-          commitRoundOutcome(
-            String(submittedCifrasTile.val),
-            scored.points,
-            scored.label,
-            diff === 0,
+          void runCifrasVerification(
+            submittedCifrasTile.val,
+            targetNumber,
+            cifrasSteps.length,
           );
         } else {
           commitRoundOutcome(
@@ -1721,11 +1845,13 @@ export function GameArena({
       phase,
       targetNumber,
       submittedCifrasTile,
+      cifrasSteps.length,
       wordDraft,
       letrasTiles,
       mode,
       settings.cpuDifficulty,
       commitRoundOutcome,
+      runCifrasVerification,
       runGeminiLetrasVerification,
     ],
   );
@@ -1905,8 +2031,20 @@ export function GameArena({
           transition: { staggerChildren: 0.04, staggerDirection: -1 },
         },
       }}
-      className="w-full max-w-6xl mx-auto flex flex-col gap-5"
+      className={`w-full max-w-6xl mx-auto flex flex-col gap-5 ${getCountdownClimaxStageClass({
+        active: isRoundActive && !duelCurtain && !isPaused,
+        timeLeft,
+        configuredTime: effectiveTimeLimit,
+        enabled: settings.climaxFlashFinal5sEnabled,
+        reducedMotion: Boolean(prefersReducedMotion || settings.reducedMotion),
+      })}`}
     >
+      <CountdownClimaxOverlay
+        active={isRoundActive && !duelCurtain && !isPaused}
+        timeLeft={timeLeft}
+        configuredTime={effectiveTimeLimit}
+        enabled={settings.climaxFlashFinal5sEnabled}
+      />
       <motion.div
         variants={{
           hidden: { opacity: 0, x: -78, scale: 0.92 },
@@ -2248,6 +2386,7 @@ export function GameArena({
           allowExtraTime={settings.allowExtraTimeWildcard}
           extraSeconds={settings.extraTimeSeconds}
           urgencyThreshold={settings.timerUrgencyThreshold}
+          climaxEnabled={settings.climaxFlashFinal5sEnabled}
           onTogglePause={() => {
             soundEngine.play('tick');
             setIsPaused((p) => {
@@ -2323,16 +2462,20 @@ export function GameArena({
           </div>
         )}
 
-        {/* Fullscreen Gemini Word Verification Countdown & Manual-Continue Verdict Overlay */}
+        {/* Fullscreen Round Verification Countdown & Manual-Continue Verdict Overlay (Cifras & Letras) */}
         {typeof document !== 'undefined' &&
           createPortal(
             <AnimatePresence>
-              {letrasVerifyState && (
+              {verifyState && (
                 <motion.div
-                  key="letras-gemini-verify-stage"
+                  key="round-verify-stage"
                   role="dialog"
                   aria-modal="true"
-                  aria-label="Verificación de palabra"
+                  aria-label={
+                    verifyState.kind === 'cifras'
+                      ? 'Verificación de cifras'
+                      : 'Verificación de palabra'
+                  }
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
@@ -2343,8 +2486,8 @@ export function GameArena({
                   <div
                     aria-hidden="true"
                     className={`pointer-events-none fixed inset-0 transition-opacity duration-500 ${
-                      letrasVerifyState.status === 'verdict'
-                        ? letrasVerifyState.valid
+                      verifyState.status === 'verdict'
+                        ? verifyState.valid
                           ? 'bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.22)_0%,transparent_65%)]'
                           : 'bg-[radial-gradient(ellipse_at_center,rgba(244,63,94,0.2)_0%,transparent_65%)]'
                         : 'bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,0.18)_0%,transparent_58%),radial-gradient(ellipse_at_bottom,rgba(245,158,11,0.14)_0%,transparent_55%)]'
@@ -2369,39 +2512,83 @@ export function GameArena({
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
                     className="relative z-10 w-full max-w-3xl flex flex-col items-center justify-center gap-7 sm:gap-8"
                   >
-                    {/* Word being verified */}
-                    <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
-                      {letrasVerifyState.word.split('').map((ch, idx) => (
-                        <motion.span
-                          key={`${ch}_${idx}`}
-                          initial={{ opacity: 0, y: 12, scale: 0.8 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          transition={{
-                            type: 'spring',
-                            stiffness: 340,
-                            damping: 18,
-                            delay: idx * 0.035,
-                          }}
-                          className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl font-mono font-black text-2xl sm:text-3xl flex items-center justify-center border ${
-                            letrasVerifyState.status === 'verdict'
-                              ? letrasVerifyState.valid
-                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.32)]'
-                                : 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
-                              : 'game-tile text-white'
-                          }`}
-                        >
-                          {ch}
-                        </motion.span>
-                      ))}
-                    </div>
+                    {/* Header tiles: Word letters for Letras OR Target vs Submitted value for Cifras */}
+                    {verifyState.kind === 'letras' ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
+                        {verifyState.word.split('').map((ch, idx) => (
+                          <motion.span
+                            key={`${ch}_${idx}`}
+                            initial={{ opacity: 0, y: 12, scale: 0.8 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={{
+                              type: 'spring',
+                              stiffness: 340,
+                              damping: 18,
+                              delay: idx * 0.035,
+                            }}
+                            className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl font-mono font-black text-2xl sm:text-3xl flex items-center justify-center border ${
+                              verifyState.status === 'verdict'
+                                ? verifyState.valid
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.32)]'
+                                  : 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
+                                : 'game-tile text-white'
+                            }`}
+                          >
+                            {ch}
+                          </motion.span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+                        <div className="flex flex-col items-center gap-1.5">
+                          <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-cyan-300/90">
+                            Objetivo
+                          </span>
+                          <motion.span
+                            initial={{ opacity: 0, y: 12, scale: 0.85 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 18 }}
+                            className="min-w-[96px] h-16 sm:h-18 px-5 rounded-2xl bg-slate-900/90 border border-cyan-400/55 text-cyan-200 font-mono font-black text-3xl sm:text-4xl flex items-center justify-center tabular-nums shadow-[0_0_24px_rgba(34,211,238,0.2)]"
+                          >
+                            {verifyState.targetNumber}
+                          </motion.span>
+                        </div>
 
-                    {letrasVerifyState.status === 'countdown' ? (
+                        <span className="text-xl sm:text-2xl font-mono font-black text-slate-500 mt-5">
+                          vs
+                        </span>
+
+                        <div className="flex flex-col items-center gap-1.5">
+                          <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-amber-300/90">
+                            Tu cifra
+                          </span>
+                          <motion.span
+                            initial={{ opacity: 0, y: 12, scale: 0.85 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 18, delay: 0.06 }}
+                            className={`min-w-[96px] h-16 sm:h-18 px-5 rounded-2xl font-mono font-black text-3xl sm:text-4xl flex items-center justify-center tabular-nums border ${
+                              verifyState.status === 'verdict'
+                                ? verifyState.exact
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_28px_rgba(16,185,129,0.38)]'
+                                  : verifyState.valid
+                                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.3)]'
+                                    : 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
+                                : 'game-tile text-white'
+                            }`}
+                          >
+                            {verifyState.submittedValue}
+                          </motion.span>
+                        </div>
+                      </div>
+                    )}
+
+                    {verifyState.status === 'countdown' ? (
                       <div className="flex flex-col items-center gap-6">
                         <div className="relative w-36 h-36 sm:w-44 sm:h-44 flex items-center justify-center">
                           {/* Beat-synced shockwave pulse ring on every countdown tick */}
-                          {!prefersReducedMotion && !letrasVerifyState.waitingApi && (
+                          {!prefersReducedMotion && !verifyState.waitingApi && (
                             <motion.div
-                              key={`pulse_${letrasVerifyState.countdown}`}
+                              key={`pulse_${verifyState.countdown}`}
                               aria-hidden="true"
                               initial={{ scale: 0.86, opacity: 0.72 }}
                               animate={{ scale: 1.32, opacity: 0 }}
@@ -2433,7 +2620,7 @@ export function GameArena({
 
                           <div className="relative w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center overflow-visible">
                             <AnimatePresence mode="popLayout" initial={false}>
-                              {letrasVerifyState.waitingApi ? (
+                              {verifyState.waitingApi ? (
                                 <motion.div
                                   key="countdown-waiting"
                                   initial={{ opacity: 0, scale: 0.8 }}
@@ -2441,7 +2628,7 @@ export function GameArena({
                                   exit={{ opacity: 0, scale: 0.8 }}
                                   transition={{ duration: 0.2, ease: 'easeOut' }}
                                   className="flex items-center justify-center gap-2"
-                                  aria-label="Comprobando palabra"
+                                  aria-label="Comprobando resultado"
                                 >
                                   {[0, 1, 2].map((dotIdx) => (
                                     <motion.span
@@ -2466,7 +2653,7 @@ export function GameArena({
                                 </motion.div>
                               ) : (
                                 <motion.span
-                                  key={`num_${letrasVerifyState.countdown}`}
+                                  key={`num_${verifyState.countdown}`}
                                   initial={
                                     prefersReducedMotion
                                       ? { opacity: 0 }
@@ -2496,7 +2683,7 @@ export function GameArena({
                                   }
                                   className="font-mono font-black text-6xl sm:text-7xl leading-none text-amber-300 tabular-nums select-none drop-shadow-[0_0_26px_rgba(251,191,36,0.5)]"
                                 >
-                                  {letrasVerifyState.countdown}
+                                  {verifyState.countdown}
                                 </motion.span>
                               )}
                             </AnimatePresence>
@@ -2504,27 +2691,27 @@ export function GameArena({
                         </div>
 
                         <motion.p
-                          key={letrasVerifyState.waitingApi ? 'wait-msg' : letrasVerifyState.phrase}
+                          key={verifyState.waitingApi ? 'wait-msg' : verifyState.phrase}
                           initial={{ opacity: 0, y: 6 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.22 }}
                           className="text-base sm:text-xl font-medium text-cyan-200 max-w-xl leading-relaxed"
                         >
-                          {letrasVerifyState.waitingApi
+                          {verifyState.waitingApi
                             ? 'Cerrando la deliberación del tribunal…'
-                            : letrasVerifyState.phrase}
+                            : verifyState.phrase}
                         </motion.p>
                       </div>
                     ) : (
                       <motion.div
-                        key={`verdict_${letrasVerifyState.valid ? 'ok' : 'bad'}`}
+                        key={`verdict_${verifyState.valid ? 'ok' : 'bad'}`}
                         initial={
-                          letrasVerifyState.valid
+                          verifyState.valid
                             ? { scale: 0.45, opacity: 0 }
                             : { x: -16, scale: 0.85, opacity: 0 }
                         }
                         animate={
-                          letrasVerifyState.valid
+                          verifyState.valid
                             ? {
                                 scale: 1,
                                 opacity: 1,
@@ -2541,16 +2728,55 @@ export function GameArena({
                                 transition: { duration: 0.45 },
                               }
                         }
-                        className="flex flex-col items-center gap-4 max-w-xl"
+                        className="relative flex flex-col items-center gap-4 max-w-xl"
                       >
+                        {verifyState.valid &&
+                          settings.confettiAndSparksEnabled &&
+                          settings.animationJuiceLevel !== 'sutil' &&
+                          !prefersReducedMotion && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -top-10 inset-x-0 flex justify-center overflow-visible"
+                            >
+                              {Array.from({ length: 14 }).map((_, sparkIdx) => {
+                                const angle = (sparkIdx / 14) * Math.PI * 2;
+                                const dist = sparkIdx % 2 === 0 ? 115 : 82;
+                                return (
+                                  <motion.span
+                                    key={sparkIdx}
+                                    initial={{ x: 0, y: 36, scale: 0, opacity: 1 }}
+                                    animate={{
+                                      x: Math.cos(angle) * dist,
+                                      y: 36 + Math.sin(angle) * dist,
+                                      scale: [0, 1.3, 0],
+                                      opacity: [1, 1, 0],
+                                      rotate: sparkIdx * 42,
+                                    }}
+                                    transition={{
+                                      duration: 0.95,
+                                      ease: [0.16, 1, 0.3, 1],
+                                      delay: (sparkIdx % 3) * 0.04,
+                                    }}
+                                    className={`absolute w-2.5 h-2.5 rounded-sm ${
+                                      sparkIdx % 3 === 0
+                                        ? 'bg-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.9)]'
+                                        : sparkIdx % 3 === 1
+                                          ? 'bg-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.9)]'
+                                          : 'bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.9)]'
+                                    }`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
                         <div
                           className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center border-2 ${
-                            letrasVerifyState.valid
+                            verifyState.valid
                               ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 shadow-[0_0_52px_rgba(16,185,129,0.45)]'
                               : 'bg-rose-500/20 border-rose-400 text-rose-300 shadow-[0_0_52px_rgba(244,63,94,0.4)]'
                           }`}
                         >
-                          {letrasVerifyState.valid ? (
+                          {verifyState.valid ? (
                             <CheckCircle2 className="w-12 h-12 sm:w-14 sm:h-14" />
                           ) : (
                             <XCircle className="w-12 h-12 sm:w-14 sm:h-14" />
@@ -2559,38 +2785,52 @@ export function GameArena({
 
                         <div
                           className={`font-display font-black text-5xl sm:text-7xl tracking-wide uppercase ${
-                            letrasVerifyState.valid
+                            verifyState.valid
                               ? 'text-emerald-300 drop-shadow-[0_0_30px_rgba(16,185,129,0.55)]'
                               : 'text-rose-400 drop-shadow-[0_0_30px_rgba(244,63,94,0.5)]'
                           }`}
                         >
-                          {letrasVerifyState.apiError
-                            ? 'Error al verificar'
-                            : letrasVerifyState.valid
-                              ? '¡Correcto!'
-                              : 'Incorrecto'}
+                          {verifyState.kind === 'letras'
+                            ? verifyState.apiError
+                              ? 'Error al verificar'
+                              : verifyState.valid
+                                ? '¡Correcto!'
+                                : 'Incorrecto'
+                            : verifyState.exact
+                              ? '¡Exacto!'
+                              : verifyState.valid
+                                ? '¡Aproximación!'
+                                : 'Fuera de rango'}
                         </div>
 
                         <p className="text-base sm:text-lg text-slate-200 leading-relaxed">
-                          {letrasVerifyState.reason}
+                          {verifyState.reason}
                         </p>
 
-                        {!letrasVerifyState.apiError && (
+                        {(verifyState.kind === 'cifras' || !verifyState.apiError) && (
                           <div className="text-sm sm:text-base font-mono font-bold text-amber-300 tabular-nums">
-                            {letrasVerifyState.valid
-                              ? `+${letrasVerifyState.word.length} puntos sumados`
-                              : '+0 puntos'}
+                            {verifyState.kind === 'letras'
+                              ? verifyState.valid
+                                ? `+${verifyState.word.length} puntos sumados`
+                                : '+0 puntos'
+                              : verifyState.points > 0
+                                ? `+${verifyState.points} puntos sumados${
+                                    verifyState.stepsCount > 0
+                                      ? ` · ${verifyState.stepsCount} ${verifyState.stepsCount === 1 ? 'operación' : 'operaciones'}`
+                                      : ''
+                                  }`
+                                : '+0 puntos'}
                           </div>
                         )}
 
                         <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
-                          {letrasVerifyState.apiError && (
+                          {verifyState.kind === 'letras' && verifyState.apiError && (
                             <button
                               type="button"
                               onClick={() =>
                                 void runGeminiLetrasVerification(
-                                  letrasVerifyState.word,
-                                  letrasVerifyState.rack,
+                                  verifyState.word,
+                                  verifyState.rack,
                                 )
                               }
                               className="min-h-[52px] px-7 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm sm:text-base whitespace-nowrap cursor-pointer"
@@ -2600,23 +2840,32 @@ export function GameArena({
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              finishLetrasVerdict(
-                                letrasVerifyState.word,
-                                letrasVerifyState.valid,
-                                letrasVerifyState.reason,
-                                letrasVerifyState.apiExtras,
-                              )
-                            }
+                            onClick={() => {
+                              if (verifyState.kind === 'letras') {
+                                finishLetrasVerdict(
+                                  verifyState.word,
+                                  verifyState.valid,
+                                  verifyState.reason,
+                                  verifyState.apiExtras,
+                                );
+                              } else {
+                                finishCifrasVerdict(
+                                  verifyState.submittedValue,
+                                  verifyState.points,
+                                  verifyState.label,
+                                  verifyState.exact,
+                                );
+                              }
+                            }}
                             className={`min-h-[52px] px-8 py-3 rounded-2xl font-extrabold text-sm sm:text-base uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
-                              letrasVerifyState.apiError
+                              verifyState.kind === 'letras' && verifyState.apiError
                                 ? 'bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100'
-                                : letrasVerifyState.valid
+                                : verifyState.valid
                                   ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-[0_8px_28px_rgba(16,185,129,0.35)]'
                                   : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-[0_8px_28px_rgba(34,211,238,0.3)]'
                             }`}
                           >
-                            {letrasVerifyState.apiError
+                            {verifyState.kind === 'letras' && verifyState.apiError
                               ? 'Continuar sin validar (0 pts)'
                               : 'Continuar'}
                           </button>
@@ -2812,7 +3061,7 @@ export function GameArena({
         {!duelCurtain &&
           !matchFinished &&
           !awaitingVowels &&
-          !letrasVerifyState && (
+          !verifyState && (
           <>
             {isLlaveEnigmaPhase && (
               <div className="space-y-5">
@@ -3295,7 +3544,7 @@ export function GameArena({
           </>
         )}
 
-        {!duelCurtain && !letrasVerifyState && (
+        {!duelCurtain && !verifyState && (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
             <button
               type="button"
@@ -3527,7 +3776,7 @@ export function GameArena({
                   <button
                     type="button"
                     onClick={() => {
-                      soundEngine.play('tick');
+                      soundEngine.play('reveal');
                       setRevealOptimalSolution(true);
                     }}
                     className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 text-xs font-bold cursor-pointer"

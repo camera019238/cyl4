@@ -330,11 +330,15 @@ function getOrStartChannel(roomPin: string, pollIntervalMs = 3000): RoomStreamCh
   const bc = getBroadcastChannel(roomPin);
   if (bc) {
     bc.onmessage = (e) => {
-      if (e.data && e.data.pin === roomPin && e.data.data) {
-        notifyChannel(
-          channel,
-          buildLocalSnapshot(e.data.data, resolveActiveUid()),
-        );
+      if (e.data && e.data.pin === roomPin) {
+        if (e.data.closed) {
+          notifyChannel(channel, null);
+        } else if (e.data.data) {
+          notifyChannel(
+            channel,
+            buildLocalSnapshot(e.data.data, resolveActiveUid()),
+          );
+        }
       }
     };
   }
@@ -377,8 +381,15 @@ function getOrStartChannel(roomPin: string, pollIntervalMs = 3000): RoomStreamCh
                 const jsonStr = line.slice(5).trim();
                 if (!jsonStr) continue;
                 try {
-                  const snap = JSON.parse(jsonStr) as RoomSnapshotPayload;
-                  notifyChannel(channel, snap);
+                  const parsed = JSON.parse(jsonStr) as RoomSnapshotPayload & {
+                    closed?: boolean;
+                  };
+                  if (parsed.closed) {
+                    channel.closed = true;
+                    notifyChannel(channel, null);
+                    return;
+                  }
+                  notifyChannel(channel, parsed);
                 } catch {
                   // Ignore malformed SSE chunk
                 }
@@ -698,6 +709,42 @@ export async function leaveMultiplayerRoom(
     if (local) {
       local.players = local.players.filter((p) => p.uid !== uid);
       saveLocalRoomData(pin, local);
+    }
+  }
+}
+
+export async function closeMultiplayerRoom(roomPin: string): Promise<void> {
+  const pin = roomPin.replace(/\D/g, '').slice(0, 6);
+  if (!pin) return;
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${pin}`, { method: 'DELETE' });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+  } finally {
+    try {
+      localStorage.removeItem(`${LOCAL_MP_PREFIX}${pin}`);
+    } catch {
+      // Ignore storage cleanup errors
+    }
+    const bc = getBroadcastChannel(pin);
+    if (bc) {
+      try {
+        bc.postMessage({ type: 'sync', pin, closed: true });
+      } catch {
+        // Ignore broadcast errors
+      }
+    }
+    const channel = activeChannels.get(pin);
+    if (channel) {
+      channel.closed = true;
+      channel.abortCtrl.abort();
+      if (channel.pollTimer !== null) {
+        window.clearInterval(channel.pollTimer);
+      }
+      notifyChannel(channel, null);
+      activeChannels.delete(pin);
     }
   }
 }

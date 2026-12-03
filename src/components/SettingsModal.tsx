@@ -25,13 +25,19 @@ import type { CpuDifficulty } from '../engine/cifras';
 import { exportCloudflarePagesZip } from '../engine/cloudflareExport';
 import type { DictionaryStats } from '../engine/dictionary';
 import { soundEngine, type SoundEffectType } from '../engine/sound';
-import type {
-  AppSettings,
-  CpuEfficiencyProfile,
-  GlassBlurLevel,
-  PlayerStats,
-  StudioThemeId,
-  UiFontScale,
+import {
+  type AnimationJuiceLevel,
+  type AppSettings,
+  type CpuEfficiencyProfile,
+  type DevToolsCornerPosition,
+  type FontThemeId,
+  type GlassBlurLevel,
+  type PlayerStats,
+  SECRET_STUDIO_THEMES,
+  type SoundLengthProfile,
+  type StudioReverbLevel,
+  type StudioThemeId,
+  type UiFontScale,
 } from '../engine/storage';
 import { exportWindowsDesktopZip } from '../engine/windowsExport';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -51,6 +57,7 @@ interface SettingsModalProps {
     stats?: unknown;
   }) => boolean;
   onReplayIntro?: () => void;
+  disableReplayIntro?: boolean;
   onOpenDevTools?: () => void;
 }
 
@@ -109,6 +116,44 @@ const STUDIO_THEMES: {
   },
 ];
 
+const FONT_THEMES: {
+  id: FontThemeId;
+  label: string;
+  previewClass: string;
+  desc: string;
+}[] = [
+  {
+    id: 'jakarta_puro',
+    label: 'Plus Jakarta Sans (Pred.)',
+    previewClass: 'font-[Plus_Jakarta_Sans]',
+    desc: 'Plus Jakarta Sans en todo el plató + JetBrains Mono',
+  },
+  {
+    id: 'plato_mix',
+    label: 'Mix Bricolage',
+    previewClass: 'font-[Bricolage_Grotesque]',
+    desc: 'Bricolage + Jakarta + JetBrains Mono',
+  },
+  {
+    id: 'vanguardia_syne',
+    label: 'Vanguardia Syne',
+    previewClass: 'font-syne',
+    desc: 'Syne + Space Grotesk + Space Mono',
+  },
+  {
+    id: 'gala_editorial',
+    label: 'Gala Editorial',
+    previewClass: 'font-[Fraunces]',
+    desc: 'Fraunces Serif + Jakarta + JetBrains',
+  },
+  {
+    id: 'clasico_tv',
+    label: 'Clásico TV',
+    previewClass: 'font-[Outfit]',
+    desc: 'Outfit + Jakarta + JetBrains Mono',
+  },
+];
+
 function SettingToggleRow({
   label,
   description,
@@ -152,6 +197,7 @@ export function SettingsModal({
   onResetStats,
   onImportBackup,
   onReplayIntro,
+  disableReplayIntro = false,
   onOpenDevTools,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>('reglas');
@@ -175,6 +221,12 @@ export function SettingsModal({
         cpuEfficiencyProfile: 'balanced',
         glassBlurIntensity: 'full',
         reducedMotion: false,
+        animationJuiceLevel: 'jugoso',
+        tileBouncePhysics: true,
+        confettiAndSparksEnabled: true,
+        floatingSpotlightEffects: true,
+        cardEntranceStagger: true,
+        climaxFlashFinal5sEnabled: true,
         disableBackgroundVideo: false,
         disableHeavyShadows: false,
         throttleTimersAndUi: false,
@@ -190,6 +242,11 @@ export function SettingsModal({
         cpuEfficiencyProfile: 'chromebook',
         glassBlurIntensity: 'none',
         reducedMotion: true,
+        animationJuiceLevel: 'sutil',
+        tileBouncePhysics: false,
+        confettiAndSparksEnabled: false,
+        floatingSpotlightEffects: false,
+        cardEntranceStagger: false,
         disableBackgroundVideo: true,
         disableHeavyShadows: true,
         throttleTimersAndUi: true,
@@ -203,6 +260,12 @@ export function SettingsModal({
       cpuEfficiencyProfile: 'ultra_eco',
       glassBlurIntensity: 'none',
       reducedMotion: true,
+      animationJuiceLevel: 'sutil',
+      tileBouncePhysics: false,
+      confettiAndSparksEnabled: false,
+      floatingSpotlightEffects: false,
+      cardEntranceStagger: false,
+      climaxFlashFinal5sEnabled: false,
       disableBackgroundVideo: true,
       disableHeavyShadows: true,
       throttleTimersAndUi: true,
@@ -567,7 +630,7 @@ export function SettingsModal({
 
                 <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
                   <div className="text-xs font-semibold text-slate-400">
-                    Cuenta atrás del tribunal Gemini (Letras)
+                    Cuenta atrás de veredicto TV (Cifras y Letras)
                   </div>
                   <div className="flex gap-1.5">
                     {[
@@ -771,10 +834,22 @@ export function SettingsModal({
                   onChange={(v) => update('speechEnabled', v)}
                 />
                 <SettingToggleRow
-                  label="Música ambiental de tensión en rondas"
-                  description="Activa la base musical oficial del plató durante la cuenta atrás."
+                  label="Música ambiental de plató (fondo y rondas)"
+                  description="Mantiene el loop del plató de fondo cuando no estás en cuenta atrás."
                   checked={settings.ambientMusicEnabled}
                   onChange={(v) => update('ambientMusicEnabled', v)}
+                />
+                <SettingToggleRow
+                  label="Aplausos y emoción del público"
+                  description="Añade oleadas de aplausos de estudio tras exactos, aciertos y victorias."
+                  checked={settings.applauseAndCrowdEnabled}
+                  onChange={(v) => update('applauseAndCrowdEnabled', v)}
+                />
+                <SettingToggleRow
+                  label="Sonidos de transición en pantallas"
+                  description="Efectos de barrido aéreo y campana al abrir salas, modos o cambiar de vista."
+                  checked={settings.uiTransitionSoundsEnabled}
+                  onChange={(v) => update('uiTransitionSoundsEnabled', v)}
                 />
                 <SettingToggleRow
                   label="Vibración háptica en móviles"
@@ -782,6 +857,64 @@ export function SettingsModal({
                   checked={settings.hapticFeedbackEnabled}
                   onChange={(v) => update('hapticFeedbackEnabled', v)}
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                  <div className="text-xs font-semibold text-slate-400">
+                    Extensión y riqueza de efectos
+                  </div>
+                  <div className="flex gap-1.5">
+                    {(
+                      [
+                        { id: 'compacto', label: 'Compactos' },
+                        { id: 'extenso', label: 'Extensos' },
+                        { id: 'gala', label: 'Gala TV' },
+                      ] as { id: SoundLengthProfile; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => update('soundLengthProfile', opt.id)}
+                        className={`flex-1 min-h-[42px] px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          settings.soundLengthProfile === opt.id
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                  <div className="text-xs font-semibold text-slate-400">
+                    Acústica y reverberación de sala
+                  </div>
+                  <div className="flex gap-1.5">
+                    {(
+                      [
+                        { id: 'seco', label: 'Seco' },
+                        { id: 'plato', label: 'Plató TV' },
+                        { id: 'auditorio', label: 'Auditorio' },
+                      ] as { id: StudioReverbLevel; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => update('studioReverbLevel', opt.id)}
+                        className={`flex-1 min-h-[42px] px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          settings.studioReverbLevel === opt.id
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
@@ -844,11 +977,21 @@ export function SettingsModal({
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
-                      { id: 'victory', label: 'Victoria' },
-                      { id: 'defeat', label: 'Derrota' },
+                      { id: 'tile', label: 'Ficha (clack)' },
+                      { id: 'shuffle', label: 'Barajar atril' },
+                      { id: 'roundStart', label: 'Inicio de ronda' },
+                      { id: 'verdictDrumroll', label: 'Redoble veredicto' },
+                      { id: 'stageWhoosh', label: 'Barrido plató' },
+                      { id: 'climaxFlash', label: 'Flash 5s' },
+                      { id: 'tick', label: 'Reloj mecánico' },
+                      { id: 'reveal', label: 'Revelar' },
+                      { id: 'error', label: 'Buzzer error' },
                       { id: 'wordHit', label: 'Acierto palabra' },
                       { id: 'wildcard', label: 'Comodín' },
                       { id: 'exact', label: 'Exacto' },
+                      { id: 'levelUp', label: 'Subir nivel' },
+                      { id: 'victory', label: 'Gran Fanfarria + aplausos' },
+                      { id: 'defeat', label: 'Derrota' },
                       { id: 'gong', label: 'Gong (MP3)' },
                       { id: 'cabecera', label: 'Cabecera TV (MP3)' },
                     ] as { id: SoundEffectType; label: string }[]
@@ -870,8 +1013,21 @@ export function SettingsModal({
           {activeTab === 'visual' && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Iluminación cromática del plató
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Iluminación cromática del plató
+                  </div>
+                  {(() => {
+                    const secretActive = SECRET_STUDIO_THEMES.find(
+                      (st) => st.id === settings.studioTheme,
+                    );
+                    if (!secretActive) return null;
+                    return (
+                      <span className="px-2.5 py-0.5 rounded-md bg-fuchsia-500/20 border border-fuchsia-400/45 text-[11px] font-bold text-fuchsia-200">
+                        Paleta especial activa: {secretActive.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {STUDIO_THEMES.map((theme) => {
@@ -962,7 +1118,100 @@ export function SettingsModal({
                 </div>
               </div>
 
+              <div className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Tipografía del plató (Fuentes diversificadas)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {FONT_THEMES.map((ft) => {
+                    const active = settings.fontTheme === ft.id;
+                    return (
+                      <button
+                        key={ft.id}
+                        type="button"
+                        onClick={() => update('fontTheme', ft.id)}
+                        className={`flex items-center justify-between gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 border-amber-400 ring-1 ring-amber-400/50'
+                            : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div>
+                          <div className={`text-sm font-extrabold text-white ${ft.previewClass}`}>
+                            {ft.label}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {ft.desc}
+                          </div>
+                        </div>
+                        <span className={`text-base font-black text-cyan-300 ${ft.previewClass}`}>
+                          Aa 9
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <div className="text-xs font-semibold text-slate-400">
+                  Intensidad y rebote de animaciones (Juice)
+                </div>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { id: 'sutil', label: 'Sutil' },
+                      { id: 'plato', label: 'Plató TV' },
+                      { id: 'jugoso', label: 'Jugoso (Muelle)' },
+                    ] as { id: AnimationJuiceLevel; label: string }[]
+                  ).map((jl) => (
+                    <button
+                      key={jl.id}
+                      type="button"
+                      onClick={() => update('animationJuiceLevel', jl.id)}
+                      className={`flex-1 min-h-[42px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        settings.animationJuiceLevel === jl.id
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {jl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingToggleRow
+                  label="Física elástica y rebote en fichas"
+                  description="Aplica muelle, inclinación y aplastado táctil al tocar fichas y botones."
+                  checked={settings.tileBouncePhysics}
+                  onChange={(v) => update('tileBouncePhysics', v)}
+                />
+                <SettingToggleRow
+                  label="Chispas y confeti en veredictos"
+                  description="Lanza destellos celebratorios al acertar cifras exactas y palabras válidas."
+                  checked={settings.confettiAndSparksEnabled}
+                  onChange={(v) => update('confettiAndSparksEnabled', v)}
+                />
+                <SettingToggleRow
+                  label="Focos y haces de luz en movimiento"
+                  description="Activa focos barridos y halos luminosos animados en el escenario."
+                  checked={settings.floatingSpotlightEffects}
+                  onChange={(v) => update('floatingSpotlightEffects', v)}
+                />
+                <SettingToggleRow
+                  label="Clímax sobresaturado últimos 5s (+ rampa 3s)"
+                  description="Pre-carga saturación 3s antes, lanza un flash breve a los 5s y exagera el tramo final."
+                  checked={settings.climaxFlashFinal5sEnabled}
+                  onChange={(v) => update('climaxFlashFinal5sEnabled', v)}
+                />
+                <SettingToggleRow
+                  label="Anuncios de simbolos, ruffini y utilidades (Syne)"
+                  description="Muestra tarjetas promocionales con tipografía Syne hacia simbolos.pages.dev, ruffini.pages.dev y el resto de utilidades de jessesutils.pages.dev."
+                  checked={settings.showSimbolosAds}
+                  onChange={(v) => update('showSimbolosAds', v)}
+                />
                 <SettingToggleRow
                   label="Fichas grandes de alta legibilidad"
                   description="Aumenta el tamaño de números y letras en el atril."
@@ -994,7 +1243,7 @@ export function SettingsModal({
                   onChange={(v) => update('reducedMotion', v)}
                 />
                 <SettingToggleRow
-                  label="Cabecera CYL2 al abrir la app"
+                  label="Cabecera Cifras y Letras al abrir la app"
                   description="Muestra la intro animada con sintonía cada vez que entras."
                   checked={settings.showIntroOnStart}
                   onChange={(v) => update('showIntroOnStart', v)}
@@ -1023,11 +1272,21 @@ export function SettingsModal({
                 <div className="flex justify-end">
                   <button
                     type="button"
+                    disabled={disableReplayIntro}
                     onClick={onReplayIntro}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-xs font-bold text-cyan-300 cursor-pointer"
+                    title={
+                      disableReplayIntro
+                        ? 'Cierra la sala multijugador activa antes de reproducir la cabecera'
+                        : 'Reproducir cabecera inicial ahora'
+                    }
+                    className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed border border-cyan-500/40 text-xs font-bold text-cyan-300 cursor-pointer"
                   >
                     <Film className="w-4 h-4" />
-                    <span>Reproducir cabecera CYL2 ahora</span>
+                    <span>
+                      {disableReplayIntro
+                        ? 'Cabecera bloqueada (cierra tu sala)'
+                        : 'Reproducir cabecera Cifras y Letras ahora'}
+                    </span>
                   </button>
                 </div>
               )}
@@ -1425,6 +1684,18 @@ export function SettingsModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SettingToggleRow
+                  label="Ventana pequeña en una esquina (Mini DevTools)"
+                  description="Reduce DevTools a un panel compacto flotante en una esquina sin bloquear el juego."
+                  checked={settings.devToolsCornerMode}
+                  onChange={(v) => update('devToolsCornerMode', v)}
+                />
+                <SettingToggleRow
+                  label="Estilo simplificado tipo Google DevTools"
+                  description="Adopta el diseño plano oscuro, pestañas finas y consola minimalista de Chrome DevTools."
+                  checked={settings.devToolsGoogleStyle}
+                  onChange={(v) => update('devToolsGoogleStyle', v)}
+                />
+                <SettingToggleRow
                   label="Habilitar atajo global Ctrl+Shift+D"
                   description="Permite invocar DevTools desde cualquier pantalla del concurso."
                   checked={settings.devToolsEnabled}
@@ -1448,6 +1719,35 @@ export function SettingsModal({
                   checked={settings.forceGeminiApiCheck}
                   onChange={(v) => update('forceGeminiApiCheck', v)}
                 />
+              </div>
+
+              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <div className="text-xs font-semibold text-slate-400">
+                  Esquina preferida cuando Mini DevTools está activo
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'bottom-right', label: 'Inferior derecha ↘' },
+                      { id: 'bottom-left', label: 'Inferior izquierda ↙' },
+                      { id: 'top-right', label: 'Superior derecha ↗' },
+                      { id: 'top-left', label: 'Superior izquierda ↖' },
+                    ] as { id: DevToolsCornerPosition; label: string }[]
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => update('devToolsCornerPosition', pos.id)}
+                      className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        settings.devToolsCornerPosition === pos.id
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

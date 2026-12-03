@@ -10,10 +10,15 @@ import {
 } from 'react';
 import { auth, googleProvider } from '../firebase';
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import type { PlayerStats } from '../engine/storage';
 
@@ -43,18 +48,32 @@ export interface CloudUserProfile {
   multiplayerWins: number;
 }
 
+export interface PendingEmailVerification {
+  email: string;
+  displayName: string;
+  lastSentAtMs: number;
+}
+
 interface AuthContextValue {
   user: StudioAuthUser | null;
   profile: CloudUserProfile | null;
   authReady: boolean;
   isVerified: boolean;
+  pendingEmailVerification: PendingEmailVerification | null;
   signInQuick: (displayName: string, avatarColor?: AvatarColor) => Promise<void>;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signInWithEmail: (
+    email: string,
+    password: string,
+  ) => Promise<'authenticated' | 'verification_pending'>;
   registerWithEmail: (
     displayName: string,
     email: string,
     password: string,
-  ) => Promise<void>;
+  ) => Promise<'verification_pending'>;
+  verifyEmailStatus: () => Promise<boolean>;
+  resendVerificationEmail: () => Promise<void>;
+  cancelPendingVerification: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   updateAvatarColor: (color: AvatarColor) => Promise<void>;
@@ -105,15 +124,27 @@ export function formatAuthError(err: unknown): string {
       case 'auth/cancelled-popup-request':
         return 'Se canceló la solicitud anterior de acceso con Google. Inténtalo de nuevo.';
       case 'auth/unauthorized-domain':
-        return 'Este dominio no está autorizado aún en Firebase Authentication para iniciar sesión con Google.';
+        return 'Este dominio no está autorizado aún en Firebase Authentication.';
       case 'auth/network-request-failed':
-        return 'Error de red al conectar con Google. Revisa tu conexión e inténtalo de nuevo.';
+        return 'Error de red al conectar con Firebase. Revisa tu conexión e inténtalo de nuevo.';
       case 'auth/account-exists-with-different-credential':
         return 'Ya existe una cuenta con ese correo usando otro método de acceso.';
       case 'auth/operation-not-allowed':
-        return 'El inicio de sesión con Google no está habilitado en el proyecto de Firebase.';
+        return 'Activa el proveedor «Correo electrónico/Contraseña» en Firebase Console → Authentication → Sign-in method para enviar correos de verificación.';
+      case 'auth/email-already-in-use':
+        return 'Ya existe una cuenta registrada con ese correo electrónico. Prueba a iniciar sesión en «Con Correo».';
+      case 'auth/invalid-email':
+        return 'El formato del correo electrónico no es válido.';
+      case 'auth/weak-password':
+        return 'La contraseña es demasiado débil. Usa al menos 6 caracteres.';
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return 'Correo o contraseña incorrectos.';
+      case 'auth/user-disabled':
+        return 'Esta cuenta ha sido deshabilitada.';
       case 'auth/too-many-requests':
-        return 'Demasiados intentos seguidos. Espera unos segundos antes de reintentar.';
+        return 'Demasiados intentos seguidos. Espera un minuto antes de volver a intentarlo.';
       default:
         break;
     }
@@ -187,50 +218,6 @@ function profileToAuthUser(p: CloudUserProfile): StudioAuthUser {
   };
 }
 
-const LOCAL_ACCOUNTS_KEY = 'cyl_auth_accounts_v2';
-
-interface StoredLocalAccount {
-  uid: string;
-  email: string;
-  displayName: string;
-  salt: string;
-  passHash: string;
-  profile: CloudUserProfile;
-}
-
-async function hashLocalPassword(password: string, salt: string): Promise<string> {
-  const enc = new TextEncoder().encode(`${salt}::${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', enc);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function createRandomSalt(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function getLocalAccounts(): StoredLocalAccount[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
-    return raw ? (JSON.parse(raw) as StoredLocalAccount[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveLocalAccounts(list: StoredLocalAccount[]): void {
-  try {
-    localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(list));
-  } catch {
-    // Ignore quota limits
-  }
-}
-
 function pickAvatarColor(seed: string): AvatarColor {
   const list: AvatarColor[] = ['cyan', 'amber', 'emerald', 'rose', 'violet'];
   let sum = 0;
@@ -242,7 +229,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<StudioAuthUser | null>(null);
   const [profile, setProfile] = useState<CloudUserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const googlePopupBusyRef = useRef(false);
+  const [pendingEmailVerification, setPendingEmailVerification] =
+    useState<PendingEmailVerification | null>(null);
+
+  const authFlowBusyRef = useRef(false);
   const currentProviderRef = useRef<'email' | 'quick' | 'google' | null>(null);
 
   const applySession = useCallback(
@@ -250,13 +240,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       inMemoryAuthToken = token;
       inMemoryUserUid = nextProfile.uid;
       currentProviderRef.current = normalizeProvider(nextProfile.provider);
+      setPendingEmailVerification(null);
       setProfile(nextProfile);
       setUser(profileToAuthUser(nextProfile));
     },
     [],
   );
 
-  const exchangeGoogleSessionWithBackend = useCallback(
+  const exchangeFirebaseSessionWithBackend = useCallback(
     async (params: {
       idToken: string;
       accessToken?: string | null;
@@ -264,7 +255,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       fbDisplayName: string | null;
       fbEmail: string | null;
       fbPhotoURL: string | null;
+      providerHint?: 'google' | 'email';
     }) => {
+      const providerHint = params.providerHint ?? 'google';
       let enrichedName = params.fbDisplayName || '';
       let enrichedPhoto = params.fbPhotoURL || undefined;
       let enrichedEmail = params.fbEmail || '';
@@ -283,7 +276,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             };
             const primaryName = peopleData.names?.[0]?.displayName?.trim();
             const primaryPhoto = peopleData.photos?.[0]?.url?.trim();
-            const primaryEmail = peopleData.emailAddresses?.[0]?.value?.trim().toLowerCase();
+            const primaryEmail =
+              peopleData.emailAddresses?.[0]?.value?.trim().toLowerCase();
             if (primaryName) enrichedName = primaryName;
             if (primaryPhoto) enrichedPhoto = primaryPhoto;
             if (!enrichedEmail && primaryEmail) enrichedEmail = primaryEmail;
@@ -306,7 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const mergedProfile: CloudUserProfile = {
           ...res.profile,
-          provider: 'google',
+          provider: normalizeProvider(res.profile.provider ?? providerHint),
           photoURL: res.profile.photoURL || enrichedPhoto,
           displayName: res.profile.displayName || enrichedName || 'Concursante',
           email: res.profile.email || enrichedEmail,
@@ -316,8 +310,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
           throw err;
         }
-        // Static-only host fallback using Firebase-verified identity (never mock data)
-        const uid = `ggl_${params.fbUid}`;
+        // Static-only host fallback using Firebase-verified identity
+        const uid =
+          providerHint === 'email'
+            ? `fbe_${params.fbUid}`
+            : `ggl_${params.fbUid}`;
         const finalName =
           enrichedName ||
           (enrichedEmail ? enrichedEmail.split('@')[0] : '') ||
@@ -327,7 +324,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           displayName: finalName.slice(0, 40),
           email: enrichedEmail,
           photoURL: enrichedPhoto,
-          provider: 'google',
+          provider: providerHint,
           avatarColor: pickAvatarColor(uid),
           totalPoints: 0,
           roundsPlayed: 0,
@@ -343,38 +340,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applySession],
   );
 
-  // Clean legacy persisted bearer token storage and subscribe to Firebase Auth state
+  // Clean legacy persisted storage and subscribe to Firebase Auth state
   useEffect(() => {
     try {
       sessionStorage.removeItem('cyl_auth_session_v1');
       localStorage.removeItem('cyl_auth_session_v1');
       localStorage.removeItem('cyl_auth_accounts_v1');
+      localStorage.removeItem('cyl_auth_accounts_v2');
     } catch {
       // Ignore storage cleanup errors
     }
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
-        if (!googlePopupBusyRef.current) {
+        if (!authFlowBusyRef.current) {
+          const isGoogleUser = fbUser.providerData.some(
+            (p) => p?.providerId === 'google.com',
+          );
+          if (!fbUser.emailVerified && !isGoogleUser) {
+            inMemoryAuthToken = null;
+            inMemoryUserUid = null;
+            currentProviderRef.current = null;
+            setUser(null);
+            setProfile(null);
+            setPendingEmailVerification((prev) => ({
+              email: fbUser.email ?? prev?.email ?? '',
+              displayName: fbUser.displayName ?? prev?.displayName ?? '',
+              lastSentAtMs:
+                prev && prev.email === (fbUser.email ?? '')
+                  ? prev.lastSentAtMs
+                  : 0,
+            }));
+            setAuthReady(true);
+            return;
+          }
+
           try {
             const idToken = await fbUser.getIdToken();
-            await exchangeGoogleSessionWithBackend({
+            await exchangeFirebaseSessionWithBackend({
               idToken,
               accessToken: inMemoryGoogleAccessToken,
               fbUid: fbUser.uid,
               fbDisplayName: fbUser.displayName,
               fbEmail: fbUser.email,
               fbPhotoURL: fbUser.photoURL,
+              providerHint: isGoogleUser ? 'google' : 'email',
             });
           } catch {
-            // Keep clean unauthenticated state if persisted Firebase token was revoked
+            // Keep clean unauthenticated state if Firebase token was revoked or rejected
           }
         }
-      } else if (currentProviderRef.current === 'google') {
+      } else if (
+        currentProviderRef.current === 'google' ||
+        currentProviderRef.current === 'email'
+      ) {
         inMemoryAuthToken = null;
         inMemoryGoogleAccessToken = null;
         inMemoryUserUid = null;
         currentProviderRef.current = null;
+        setPendingEmailVerification(null);
         setUser(null);
         setProfile(null);
       }
@@ -382,7 +406,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => unsubscribe();
-  }, [exchangeGoogleSessionWithBackend]);
+  }, [exchangeFirebaseSessionWithBackend]);
 
   const signInQuick = useCallback(
     async (displayName: string, avatarColor?: AvatarColor) => {
@@ -424,41 +448,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applySession],
   );
 
-  const signInWithEmail = useCallback(
-    async (email: string, password: string) => {
-      const cleanEmail = email.trim().toLowerCase();
-      try {
-        const res = await apiAuthRequest<{
-          token: string;
-          profile: CloudUserProfile;
-        }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email: cleanEmail, password }),
-        });
-        applySession(res.token, res.profile);
-      } catch (err) {
-        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
-          throw err;
-        }
-        // Fallback for offline / static host 405
-        const accounts = getLocalAccounts();
-        const found = accounts.find((a) => a.email === cleanEmail);
-        if (found) {
-          const candidateHash = await hashLocalPassword(password, found.salt);
-          if (candidateHash === found.passHash) {
-            const token = `cf_tok::${found.uid}::${Date.now()}`;
-            applySession(token, found.profile);
-            return;
-          }
-        }
-        throw new Error('Correo o contraseña incorrectos.');
-      }
-    },
-    [applySession],
-  );
-
   const registerWithEmail = useCallback(
-    async (displayName: string, email: string, password: string) => {
+    async (
+      displayName: string,
+      email: string,
+      password: string,
+    ): Promise<'verification_pending'> => {
       const cleanName = displayName.trim().slice(0, 40);
       const cleanEmail = email.trim().toLowerCase().slice(0, 160);
 
@@ -472,68 +467,169 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error('La contraseña debe tener al menos 6 caracteres.');
       }
 
+      authFlowBusyRef.current = true;
       try {
-        const res = await apiAuthRequest<{
-          token: string;
-          profile: CloudUserProfile;
-        }>('/api/auth/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            displayName: cleanName,
-            email: cleanEmail,
-            password,
-          }),
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password,
+        );
+        try {
+          await updateProfile(cred.user, { displayName: cleanName });
+        } catch {
+          // Non-fatal profile name sync
+        }
+        await sendEmailVerification(cred.user);
+
+        inMemoryAuthToken = null;
+        inMemoryUserUid = null;
+        currentProviderRef.current = null;
+        setUser(null);
+        setProfile(null);
+        setPendingEmailVerification({
+          email: cleanEmail,
+          displayName: cleanName,
+          lastSentAtMs: Date.now(),
         });
-        applySession(res.token, res.profile);
+        return 'verification_pending';
       } catch (err) {
-        if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
-          throw err;
-        }
-
-        // Static host / Cloudflare Pages 405 Method Not Allowed fallback
-        const accounts = getLocalAccounts();
-        if (accounts.some((a) => a.email === cleanEmail)) {
-          throw new Error(
-            'Ya existe una cuenta registrada con ese correo electrónico.',
-          );
-        }
-
-        const uid = `usr_loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        const salt = createRandomSalt();
-        const passHash = await hashLocalPassword(password, salt);
-        const localProfile: CloudUserProfile = {
-          uid,
-          displayName: cleanName,
-          email: cleanEmail,
-          avatarColor: pickAvatarColor(cleanName),
-          provider: 'email',
-          totalPoints: 0,
-          roundsPlayed: 0,
-          gamesPlayed: 0,
-          exactCifrasCount: 0,
-          longestWord: '',
-          multiplayerWins: 0,
-        };
-
-        accounts.push({
-          uid,
-          email: cleanEmail,
-          displayName: cleanName,
-          salt,
-          passHash,
-          profile: localProfile,
-        });
-        saveLocalAccounts(accounts);
-
-        const token = `cf_tok::${uid}::${Date.now()}`;
-        applySession(token, localProfile);
+        throw new Error(formatAuthError(err));
+      } finally {
+        authFlowBusyRef.current = false;
       }
     },
-    [applySession],
+    [],
   );
 
+  const signInWithEmail = useCallback(
+    async (
+      email: string,
+      password: string,
+    ): Promise<'authenticated' | 'verification_pending'> => {
+      const cleanEmail = email.trim().toLowerCase().slice(0, 160);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Introduce un correo electrónico válido.');
+      }
+      if (!password) {
+        throw new Error('Introduce tu contraseña.');
+      }
+
+      authFlowBusyRef.current = true;
+      try {
+        const cred = await signInWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password,
+        );
+        await cred.user.reload();
+
+        if (!cred.user.emailVerified) {
+          inMemoryAuthToken = null;
+          inMemoryUserUid = null;
+          currentProviderRef.current = null;
+          setUser(null);
+          setProfile(null);
+          setPendingEmailVerification({
+            email: cred.user.email || cleanEmail,
+            displayName: cred.user.displayName || '',
+            lastSentAtMs: 0,
+          });
+          return 'verification_pending';
+        }
+
+        const idToken = await cred.user.getIdToken(true);
+        await exchangeFirebaseSessionWithBackend({
+          idToken,
+          accessToken: null,
+          fbUid: cred.user.uid,
+          fbDisplayName: cred.user.displayName,
+          fbEmail: cred.user.email,
+          fbPhotoURL: cred.user.photoURL,
+          providerHint: 'email',
+        });
+        return 'authenticated';
+      } catch (err) {
+        throw new Error(formatAuthError(err));
+      } finally {
+        authFlowBusyRef.current = false;
+      }
+    },
+    [exchangeFirebaseSessionWithBackend],
+  );
+
+  const verifyEmailStatus = useCallback(async (): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error(
+        'La sesión pendiente ha caducado. Inicia sesión con tu correo y contraseña.',
+      );
+    }
+    authFlowBusyRef.current = true;
+    try {
+      await current.reload();
+      if (!current.emailVerified) {
+        return false;
+      }
+      const idToken = await current.getIdToken(true);
+      await exchangeFirebaseSessionWithBackend({
+        idToken,
+        accessToken: null,
+        fbUid: current.uid,
+        fbDisplayName: current.displayName,
+        fbEmail: current.email,
+        fbPhotoURL: current.photoURL,
+        providerHint: 'email',
+      });
+      return true;
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    } finally {
+      authFlowBusyRef.current = false;
+    }
+  }, [exchangeFirebaseSessionWithBackend]);
+
+  const resendVerificationEmail = useCallback(async (): Promise<void> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error(
+        'Inicia sesión de nuevo con tu correo y contraseña para reenviar el enlace.',
+      );
+    }
+    try {
+      await sendEmailVerification(current);
+      setPendingEmailVerification((prev) =>
+        prev
+          ? { ...prev, lastSentAtMs: Date.now() }
+          : {
+              email: current.email ?? '',
+              displayName: current.displayName ?? '',
+              lastSentAtMs: Date.now(),
+            },
+      );
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, []);
+
+  const cancelPendingVerification = useCallback(async (): Promise<void> => {
+    setPendingEmailVerification(null);
+    await signOut(auth).catch(() => {});
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string): Promise<void> => {
+    const cleanEmail = email.trim().toLowerCase().slice(0, 160);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Escribe primero tu correo electrónico arriba.');
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
-    googlePopupBusyRef.current = true;
+    authFlowBusyRef.current = true;
     try {
       const result = await signInWithPopup(auth, googleProvider);
       const fbUser = result.user;
@@ -541,26 +637,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       inMemoryGoogleAccessToken = credential?.accessToken ?? null;
       const idToken = await fbUser.getIdToken();
 
-      await exchangeGoogleSessionWithBackend({
+      await exchangeFirebaseSessionWithBackend({
         idToken,
         accessToken: inMemoryGoogleAccessToken,
         fbUid: fbUser.uid,
         fbDisplayName: fbUser.displayName,
         fbEmail: fbUser.email,
         fbPhotoURL: fbUser.photoURL,
+        providerHint: 'google',
       });
     } catch (err) {
       throw new Error(formatAuthError(err));
     } finally {
-      googlePopupBusyRef.current = false;
+      authFlowBusyRef.current = false;
     }
-  }, [exchangeGoogleSessionWithBackend]);
+  }, [exchangeFirebaseSessionWithBackend]);
 
   const logout = useCallback(async () => {
     inMemoryAuthToken = null;
     inMemoryGoogleAccessToken = null;
     inMemoryUserUid = null;
     currentProviderRef.current = null;
+    setPendingEmailVerification(null);
     setUser(null);
     setProfile(null);
     await signOut(auth).catch(() => {});
@@ -648,9 +746,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       authReady,
       isVerified: Boolean(user),
+      pendingEmailVerification,
       signInQuick,
       signInWithEmail,
       registerWithEmail,
+      verifyEmailStatus,
+      resendVerificationEmail,
+      cancelPendingVerification,
+      sendPasswordReset,
       signInWithGoogle,
       logout,
       updateAvatarColor,
@@ -660,9 +763,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       authReady,
+      pendingEmailVerification,
       signInQuick,
       signInWithEmail,
       registerWithEmail,
+      verifyEmailStatus,
+      resendVerificationEmail,
+      cancelPendingVerification,
+      sendPasswordReset,
       signInWithGoogle,
       logout,
       updateAvatarColor,

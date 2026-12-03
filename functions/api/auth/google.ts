@@ -3,7 +3,7 @@ interface CloudUserProfile {
   displayName: string;
   email: string;
   photoURL?: string;
-  provider: 'google';
+  provider: 'google' | 'email';
   avatarColor: 'cyan' | 'amber' | 'emerald' | 'rose' | 'violet';
   totalPoints: number;
   roundsPlayed: number;
@@ -44,6 +44,7 @@ export async function onRequestPost(context: {
     let verifiedEmail = '';
     let verifiedName = '';
     let verifiedPhoto = '';
+    let verifiedProvider: 'google' | 'email' = 'google';
 
     const apiKey = context.env?.FIREBASE_WEB_API_KEY?.trim() || '';
     if (idToken && apiKey) {
@@ -65,18 +66,31 @@ export async function onRequestPost(context: {
         users?: Array<{
           localId?: string;
           email?: string;
+          emailVerified?: boolean;
           displayName?: string;
           photoUrl?: string;
+          providerUserInfo?: Array<{ providerId?: string }>;
         }>;
       };
       const fbUser = lookupData.users?.[0];
       if (!fbUser?.localId) {
         return Response.json(
-          { error: 'Cuenta de Google no válida.' },
+          { error: 'Cuenta de Google/Firebase no válida.' },
           { status: 401 },
         );
       }
-      verifiedUid = `ggl_${fbUser.localId}`;
+      const isGoogleProvider =
+        Boolean(accessToken) ||
+        (Array.isArray(fbUser.providerUserInfo) &&
+          fbUser.providerUserInfo.some((p) => p?.providerId === 'google.com'));
+      if (!isGoogleProvider && fbUser.emailVerified !== true) {
+        return Response.json(
+          { error: 'Debes verificar tu correo electrónico antes de iniciar sesión.' },
+          { status: 403 },
+        );
+      }
+      verifiedProvider = isGoogleProvider ? 'google' : 'email';
+      verifiedUid = `${isGoogleProvider ? 'ggl' : 'fbe'}_${fbUser.localId}`;
       verifiedEmail = (fbUser.email ?? '').trim().toLowerCase();
       verifiedName = (fbUser.displayName ?? '').trim();
       verifiedPhoto = (fbUser.photoUrl ?? '').trim();
@@ -108,7 +122,7 @@ export async function onRequestPost(context: {
     }
 
     if (!verifiedUid && idToken) {
-      // Fallback: decode Firebase JWT payload `sub` when FIREBASE_WEB_API_KEY env var is not bound on Pages
+      // Fallback: decode Firebase JWT payload when FIREBASE_WEB_API_KEY env var is not bound on Pages
       const segments = idToken.split('.');
       if (segments.length === 3) {
         try {
@@ -118,12 +132,24 @@ export async function onRequestPost(context: {
             user_id?: string;
             sub?: string;
             email?: string;
+            email_verified?: boolean;
             name?: string;
             picture?: string;
+            firebase?: { sign_in_provider?: string };
           };
           const sub = payload.user_id || payload.sub;
           if (sub && typeof sub === 'string') {
-            verifiedUid = `ggl_${sub}`;
+            const isGoogleJwt =
+              Boolean(accessToken) ||
+              payload.firebase?.sign_in_provider === 'google.com';
+            if (!isGoogleJwt && payload.email_verified !== true) {
+              return Response.json(
+                { error: 'Debes verificar tu correo electrónico antes de iniciar sesión.' },
+                { status: 403 },
+              );
+            }
+            verifiedProvider = isGoogleJwt ? 'google' : 'email';
+            verifiedUid = `${isGoogleJwt ? 'ggl' : 'fbe'}_${sub}`;
             verifiedEmail = (payload.email ?? verifiedEmail).trim().toLowerCase();
             verifiedName = (payload.name ?? verifiedName).trim();
             verifiedPhoto = (payload.picture ?? verifiedPhoto).trim();
@@ -136,7 +162,7 @@ export async function onRequestPost(context: {
 
     if (!verifiedUid) {
       return Response.json(
-        { error: 'No se pudo validar la sesión de Google.' },
+        { error: 'No se pudo validar la sesión.' },
         { status: 401 },
       );
     }
@@ -151,7 +177,7 @@ export async function onRequestPost(context: {
       displayName: displayName.slice(0, 40),
       email: verifiedEmail.slice(0, 160),
       photoURL: verifiedPhoto || undefined,
-      provider: 'google',
+      provider: verifiedProvider,
       avatarColor: pickAvatarColor(verifiedUid),
       totalPoints: 0,
       roundsPlayed: 0,

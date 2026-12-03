@@ -2,11 +2,13 @@ import { motion, useReducedMotion } from 'motion/react';
 import { Play, Users } from 'lucide-react';
 import type { DictionaryStats } from '../engine/dictionary';
 import { GAME_MODES_CATALOG } from '../engine/modes';
-import type { PlayerStats } from '../engine/storage';
+import type { AnimationJuiceLevel, PlayerStats } from '../engine/storage';
 
 interface StudioLobbyPortalProps {
   stats: PlayerStats;
   dictStats: DictionaryStats;
+  juiceLevel?: AnimationJuiceLevel;
+  floatingSpotlights?: boolean;
   onOpenModesPage: () => void;
   onOpenMultiplayer: () => void;
 }
@@ -27,10 +29,14 @@ const DECORATIVE_TILES: {
 export function StudioLobbyPortal({
   stats,
   dictStats: _dictStats,
+  juiceLevel = 'jugoso',
+  floatingSpotlights = true,
   onOpenModesPage,
   onOpenMultiplayer,
 }: StudioLobbyPortalProps) {
   const prefersReducedMotion = useReducedMotion();
+  const isJuicy = !prefersReducedMotion && juiceLevel === 'jugoso';
+  const showSpots = !prefersReducedMotion && floatingSpotlights && juiceLevel !== 'sutil';
 
   return (
     <motion.section
@@ -50,12 +56,14 @@ export function StudioLobbyPortal({
     >
       <motion.div
         variants={{
-          hidden: { opacity: 0, y: 28, scale: 0.94 },
+          hidden: { opacity: 0, y: 28, scale: isJuicy ? 0.9 : 0.95 },
           visible: {
             opacity: 1,
             y: 0,
             scale: 1,
-            transition: { type: 'spring', stiffness: 250, damping: 21 },
+            transition: isJuicy
+              ? { type: 'spring', stiffness: 280, damping: 16 }
+              : { type: 'spring', stiffness: 250, damping: 21 },
           },
           exit: {
             opacity: 0,
@@ -75,6 +83,22 @@ export function StudioLobbyPortal({
           aria-hidden="true"
           className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[560px] h-[340px] rounded-full bg-[radial-gradient(circle,rgba(34,211,238,0.16)_0%,rgba(251,191,36,0.08)_42%,transparent_72%)] blur-2xl"
         />
+        {showSpots && (
+          <>
+            <motion.div
+              aria-hidden="true"
+              animate={{ rotate: [-12, 10, -12], opacity: [0.16, 0.34, 0.16] }}
+              transition={{ duration: 6.2, repeat: Infinity, ease: 'easeInOut' }}
+              className="pointer-events-none absolute -top-24 -left-16 w-64 h-[145%] bg-gradient-to-r from-transparent via-cyan-300/14 to-transparent blur-xl"
+            />
+            <motion.div
+              aria-hidden="true"
+              animate={{ rotate: [12, -10, 12], opacity: [0.14, 0.32, 0.14] }}
+              transition={{ duration: 7.4, repeat: Infinity, ease: 'easeInOut' }}
+              className="pointer-events-none absolute -top-24 -right-16 w-64 h-[145%] bg-gradient-to-r from-transparent via-amber-300/14 to-transparent blur-xl"
+            />
+          </>
+        )}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/75 to-transparent"
@@ -91,14 +115,25 @@ export function StudioLobbyPortal({
             animate={
               prefersReducedMotion
                 ? undefined
-                : {
-                    y: [0, -7, 0],
-                    transition: {
-                      duration: 3.4 + tile.delay * 3,
-                      repeat: Infinity,
-                      ease: 'easeInOut',
-                    },
-                  }
+                : isJuicy
+                  ? {
+                      y: [0, -11, 0],
+                      rotate: [tile.rot - 3, tile.rot + 4, tile.rot - 3],
+                      scale: [1, 1.07, 1],
+                      transition: {
+                        duration: 2.9 + tile.delay * 3,
+                        repeat: Infinity,
+                        ease: 'easeInOut',
+                      },
+                    }
+                  : {
+                      y: [0, -6, 0],
+                      transition: {
+                        duration: 3.6 + tile.delay * 3,
+                        repeat: Infinity,
+                        ease: 'easeInOut',
+                      },
+                    }
             }
             style={{ rotate: tile.rot }}
             className={`hidden sm:flex absolute ${tile.pos} w-12 h-12 rounded-xl font-mono font-black text-base items-center justify-center border ${
@@ -112,17 +147,39 @@ export function StudioLobbyPortal({
         ))}
 
         <div className="relative z-10 flex items-center justify-center gap-4">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl game-tile flex items-center justify-center font-mono font-black text-2xl sm:text-3xl text-cyan-200 -rotate-6">
+          <motion.div
+            whileHover={isJuicy ? { rotate: -14, scale: 1.12 } : undefined}
+            transition={{ type: 'spring', stiffness: 420, damping: 14 }}
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl game-tile flex items-center justify-center font-mono font-black text-2xl sm:text-3xl text-cyan-200 -rotate-6"
+          >
             9
-          </div>
-          <div className="px-5 py-2.5 rounded-2xl bg-slate-950/90 border border-white/15 shadow-[0_0_32px_rgba(34,211,238,0.2)]">
-            <span className="font-display font-black text-3xl sm:text-4xl tracking-tight bg-gradient-to-r from-cyan-300 via-white to-amber-300 bg-clip-text text-transparent">
-              CYL2
+          </motion.div>
+          <motion.div
+            animate={
+              isJuicy
+                ? {
+                    boxShadow: [
+                      '0 0 28px rgba(34,211,238,0.2)',
+                      '0 0 42px rgba(251,191,36,0.34)',
+                      '0 0 28px rgba(34,211,238,0.2)',
+                    ],
+                  }
+                : undefined
+            }
+            transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+            className="px-4 sm:px-5 py-2.5 rounded-2xl bg-slate-950/90 border border-white/15 shadow-[0_0_32px_rgba(34,211,238,0.2)]"
+          >
+            <span className="font-display font-black text-xl sm:text-3xl tracking-tight whitespace-nowrap bg-gradient-to-r from-cyan-300 via-white to-amber-300 bg-clip-text text-transparent">
+              Cifras y Letras
             </span>
-          </div>
-          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl game-tile-selected flex items-center justify-center font-display font-black text-2xl sm:text-3xl text-white rotate-6">
+          </motion.div>
+          <motion.div
+            whileHover={isJuicy ? { rotate: 14, scale: 1.12 } : undefined}
+            transition={{ type: 'spring', stiffness: 420, damping: 14 }}
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl game-tile-selected flex items-center justify-center font-display font-black text-2xl sm:text-3xl text-white rotate-6"
+          >
             A
-          </div>
+          </motion.div>
         </div>
 
         <div className="relative z-10 space-y-3 max-w-2xl">
@@ -148,8 +205,9 @@ export function StudioLobbyPortal({
           <motion.button
             type="button"
             onClick={onOpenMultiplayer}
-            whileHover={{ scale: 1.05, y: -2 }}
-            whileTap={{ scale: 0.95 }}
+            whileHover={isJuicy ? { scale: 1.07, y: -3 } : { scale: 1.04, y: -1 }}
+            whileTap={{ scale: 0.92 }}
+            transition={{ type: 'spring', stiffness: 440, damping: 14 }}
             className="relative group overflow-hidden inline-flex items-center justify-center gap-3 min-h-[60px] px-8 py-4 rounded-2xl bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 text-slate-950 font-display font-black text-lg tracking-wide whitespace-nowrap shrink-0 shadow-[0_12px_40px_rgba(16,185,129,0.35)] cursor-pointer"
           >
             {!prefersReducedMotion && (
@@ -172,8 +230,9 @@ export function StudioLobbyPortal({
           <motion.button
             type="button"
             onClick={onOpenModesPage}
-            whileHover={{ scale: 1.04, y: -2 }}
-            whileTap={{ scale: 0.95 }}
+            whileHover={isJuicy ? { scale: 1.06, y: -3 } : { scale: 1.03, y: -1 }}
+            whileTap={{ scale: 0.93 }}
+            transition={{ type: 'spring', stiffness: 440, damping: 14 }}
             className="inline-flex items-center justify-center gap-2.5 min-h-[60px] px-7 py-4 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-400/50 text-cyan-200 font-display font-bold text-base whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-4 h-4 fill-current" />

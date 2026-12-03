@@ -252,7 +252,7 @@ export async function exportCloudflarePagesZip(): Promise<{
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Fraunces:opsz,wght@9..144,700;9..144,900&family=JetBrains+Mono:wght@500;700;800&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
     <style>html,body,*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important;-moz-user-select:none!important;-ms-user-select:none!important;-webkit-touch-callout:none!important;}input,textarea,select,[contenteditable="true"]{user-select:text!important;-webkit-user-select:text!important;-moz-user-select:text!important;-ms-user-select:text!important;}</style>
     <link rel="stylesheet" crossorigin href="/assets/app.css" />
     <script type="module" crossorigin src="/assets/app.js"><\/script>
@@ -1042,58 +1042,47 @@ export async function onRequestPost(context: {
 }
 `;
 
-  const pagesAuthRegisterFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
-  try {
-    const body = (await context.request.json().catch(() => ({}))) as { displayName?: string; email?: string; password?: string };
-    const displayName = (body.displayName || '').trim().slice(0, 40) || 'Concursante';
-    const email = (body.email || '').trim().toLowerCase().slice(0, 160);
-    const uid = 'usr_cf_' + crypto.randomUUID().slice(0, 10);
-    const profile = {
-      uid,
-      displayName,
-      email: email || 'concursante@cl.tv',
-      provider: 'email',
-      avatarColor: 'cyan',
-      totalPoints: 0,
-      roundsPlayed: 0,
-      gamesPlayed: 0,
-      exactCifrasCount: 0,
-      longestWord: '',
-      multiplayerWins: 0,
-    };
-    return Response.json({ ok: true, token: 'cf_tok::' + uid + '::' + Date.now(), profile }, { status: 201 });
-  } catch {
-    return Response.json({ error: 'Error al registrar.' }, { status: 500 });
-  }
+  const pagesAuthRegisterFn = `export async function onRequestPost(): Promise<Response> {
+  return Response.json(
+    {
+      error:
+        'El registro con correo requiere verificación por enlace mediante Firebase Authentication.',
+    },
+    { status: 403, headers: { 'Cache-Control': 'no-store' } },
+  );
+}
+
+export async function onRequestOptions(): Promise<Response> {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-User-Uid',
+    },
+  });
 }
 `;
 
-  const pagesAuthLoginFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
-  try {
-    const body = (await context.request.json().catch(() => ({}))) as { email?: string };
-    const email = (body.email || '').trim().toLowerCase();
-    const fallbackName = email.split('@')[0] || 'Concursante';
-    const uid = 'usr_cf_' + email.replace(/[^a-z0-9]/g, '_').slice(0, 16);
-    return Response.json({
-      ok: true,
-      token: 'cf_tok::' + uid + '::' + Date.now(),
-      profile: {
-        uid,
-        displayName: fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1),
-        email: email || 'concursante@cl.tv',
-        provider: 'email',
-        avatarColor: 'cyan',
-        totalPoints: 0,
-        roundsPlayed: 0,
-        gamesPlayed: 0,
-        exactCifrasCount: 0,
-        longestWord: '',
-        multiplayerWins: 0,
-      },
-    });
-  } catch {
-    return Response.json({ error: 'Error al iniciar sesión.' }, { status: 500 });
-  }
+  const pagesAuthLoginFn = `export async function onRequestPost(): Promise<Response> {
+  return Response.json(
+    {
+      error:
+        'El acceso con correo requiere cuenta verificada mediante Firebase Authentication.',
+    },
+    { status: 403, headers: { 'Cache-Control': 'no-store' } },
+  );
+}
+
+export async function onRequestOptions(): Promise<Response> {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-User-Uid',
+    },
+  });
 }
 `;
 
@@ -1125,24 +1114,81 @@ export async function onRequestPost(context: {
 }
 `;
 
-  const pagesAuthGoogleFn = `export async function onRequestPost(context: { request: Request }): Promise<Response> {
+  const pagesAuthGoogleFn = `function pickAvatarColor(seed: string): 'cyan' | 'amber' | 'emerald' | 'rose' | 'violet' {
+  const list = ['cyan', 'amber', 'emerald', 'rose', 'violet'] as const;
+  let sum = 0;
+  for (let i = 0; i < seed.length; i++) sum += seed.charCodeAt(i);
+  return list[sum % list.length];
+}
+
+export async function onRequestPost(context: {
+  request: Request;
+  env?: { FIREBASE_WEB_API_KEY?: string };
+}): Promise<Response> {
   try {
     const body = (await context.request.json().catch(() => ({}))) as { idToken?: string; accessToken?: string };
     const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
     const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
-    if (!idToken && !accessToken) return Response.json({ error: 'Token requerido.' }, { status: 400 });
+    if (!idToken && !accessToken) return Response.json({ error: 'Token de Google o Firebase requerido.' }, { status: 400 });
     let verifiedUid = '';
     let verifiedEmail = '';
     let verifiedName = '';
     let verifiedPhoto = '';
+    let verifiedProvider: 'google' | 'email' = 'google';
+    const apiKey = context.env?.FIREBASE_WEB_API_KEY?.trim() || '';
+    if (idToken && apiKey) {
+      const lookupRes = await fetch(
+        'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(apiKey),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        },
+      );
+      if (!lookupRes.ok) {
+        return Response.json({ error: 'No se pudo verificar el token de Google/Firebase.' }, { status: 401 });
+      }
+      const lookupData = (await lookupRes.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+          photoUrl?: string;
+          providerUserInfo?: Array<{ providerId?: string }>;
+        }>;
+      };
+      const fbUser = lookupData.users?.[0];
+      if (!fbUser?.localId) {
+        return Response.json({ error: 'Cuenta de Google/Firebase no válida.' }, { status: 401 });
+      }
+      const isGoogleProvider =
+        Boolean(accessToken) ||
+        (Array.isArray(fbUser.providerUserInfo) &&
+          fbUser.providerUserInfo.some((p) => p?.providerId === 'google.com'));
+      if (!isGoogleProvider && fbUser.emailVerified !== true) {
+        return Response.json(
+          { error: 'Debes verificar tu correo electrónico antes de iniciar sesión.' },
+          { status: 403 },
+        );
+      }
+      verifiedProvider = isGoogleProvider ? 'google' : 'email';
+      verifiedUid = (isGoogleProvider ? 'ggl_' : 'fbe_') + fbUser.localId;
+      verifiedEmail = (fbUser.email || '').trim().toLowerCase();
+      verifiedName = (fbUser.displayName || '').trim();
+      verifiedPhoto = (fbUser.photoUrl || '').trim();
+    }
     if (accessToken) {
       const pRes = await fetch('https://people.googleapis.com/v1/people/me?personFields=names,photos,emailAddresses', { headers: { Authorization: 'Bearer ' + accessToken } });
       if (pRes.ok) {
         const pData = await pRes.json() as any;
         if (pData.names?.[0]?.displayName) verifiedName = pData.names[0].displayName.trim();
         if (pData.photos?.[0]?.url) verifiedPhoto = pData.photos[0].url.trim();
-        if (pData.emailAddresses?.[0]?.value) verifiedEmail = pData.emailAddresses[0].value.trim().toLowerCase();
-        if (pData.resourceName) verifiedUid = 'ggl_' + pData.resourceName.replace(/^people\\//, '');
+        if (!verifiedEmail && pData.emailAddresses?.[0]?.value) verifiedEmail = pData.emailAddresses[0].value.trim().toLowerCase();
+        if (!verifiedUid && pData.resourceName) {
+          const rawSub = pData.resourceName.replace(/^people\\//, '');
+          if (rawSub) verifiedUid = 'ggl_' + rawSub;
+        }
       }
     }
     if (!verifiedUid && idToken) {
@@ -1153,8 +1199,18 @@ export async function onRequestPost(context: {
           const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
           const p = JSON.parse(atob(padded)) as any;
           const sub = p.user_id || p.sub;
-          if (sub) {
-            verifiedUid = 'ggl_' + sub;
+          if (sub && typeof sub === 'string') {
+            const isGoogleJwt =
+              Boolean(accessToken) ||
+              p.firebase?.sign_in_provider === 'google.com';
+            if (!isGoogleJwt && p.email_verified !== true) {
+              return Response.json(
+                { error: 'Debes verificar tu correo electrónico antes de iniciar sesión.' },
+                { status: 403 },
+              );
+            }
+            verifiedProvider = isGoogleJwt ? 'google' : 'email';
+            verifiedUid = (isGoogleJwt ? 'ggl_' : 'fbe_') + sub;
             verifiedEmail = (p.email || verifiedEmail || '').trim().toLowerCase();
             verifiedName = (p.name || verifiedName || '').trim();
             verifiedPhoto = (p.picture || verifiedPhoto || '').trim();
@@ -1162,28 +1218,42 @@ export async function onRequestPost(context: {
         } catch {}
       }
     }
-    if (!verifiedUid) return Response.json({ error: 'No se pudo validar la sesión de Google.' }, { status: 401 });
-    return Response.json({
-      ok: true,
-      token: 'cf_tok::' + verifiedUid + '::' + Date.now(),
-      profile: {
-        uid: verifiedUid,
-        displayName: (verifiedName || (verifiedEmail ? verifiedEmail.split('@')[0] : '') || 'Concursante').slice(0, 40),
-        email: verifiedEmail.slice(0, 160),
-        photoURL: verifiedPhoto || undefined,
-        provider: 'google',
-        avatarColor: 'cyan',
-        totalPoints: 0,
-        roundsPlayed: 0,
-        gamesPlayed: 0,
-        exactCifrasCount: 0,
-        longestWord: '',
-        multiplayerWins: 0,
+    if (!verifiedUid) return Response.json({ error: 'No se pudo validar la sesión.' }, { status: 401 });
+    return Response.json(
+      {
+        ok: true,
+        token: 'cf_tok::' + verifiedUid + '::' + Date.now(),
+        profile: {
+          uid: verifiedUid,
+          displayName: (verifiedName || (verifiedEmail ? verifiedEmail.split('@')[0] : '') || 'Concursante').slice(0, 40),
+          email: verifiedEmail.slice(0, 160),
+          photoURL: verifiedPhoto || undefined,
+          provider: verifiedProvider,
+          avatarColor: pickAvatarColor(verifiedUid),
+          totalPoints: 0,
+          roundsPlayed: 0,
+          gamesPlayed: 0,
+          exactCifrasCount: 0,
+          longestWord: '',
+          multiplayerWins: 0,
+        },
       },
-    });
-  } catch {
-    return Response.json({ error: 'Error validando Google.' }, { status: 500 });
+      { status: 200, headers: { 'Cache-Control': 'no-store' } },
+    );
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : 'Error interno.' }, { status: 500 });
   }
+}
+
+export async function onRequestOptions(): Promise<Response> {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-User-Uid',
+    },
+  });
 }
 `;
 
@@ -1287,8 +1357,18 @@ export async function onRequest(context: { request: Request }): Promise<Response
     return Response.json(snapFor(stored, callerUid));
   }
   if (method === 'DELETE' && sub === '/leave') {
+    if (stored.room.hostUid === callerUid) {
+      return Response.json({ error: 'El anfitrión no puede abandonar una sala creada; debe cerrarla.' }, { status: 403 });
+    }
     delete stored.players[callerUid];
     stored.updatedAt = Date.now();
+    return Response.json({ ok: true });
+  }
+  if (method === 'DELETE' && (sub === '' || sub === '/close')) {
+    if (stored.room.hostUid !== callerUid) {
+      return Response.json({ error: 'Solo el anfitrión puede cerrar esta sala.' }, { status: 403 });
+    }
+    delete edgeRooms[pin];
     return Response.json({ ok: true });
   }
   const kickMatch = sub.match(/^\\/players\\/([^/]+)$/);

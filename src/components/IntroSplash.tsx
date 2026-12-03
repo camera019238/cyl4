@@ -205,7 +205,7 @@ export function IntroSplash({
         className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/50"
       />
 
-      {/* Main Centered Lockup: CYL2: Tu juego favorito + Omitir */}
+      {/* Main Centered Lockup: Cifras y Letras: Tu juego favorito + Omitir */}
       <AnimatePresence mode="wait">
         {!hidingText && (
           <motion.div
@@ -226,7 +226,7 @@ export function IntroSplash({
             }}
             className="relative z-10 flex flex-col items-center text-center max-w-xl w-full gap-6 mt-auto mb-4 sm:my-auto"
           >
-            {/* Broadcast Emblem: 9 · CYL2 · A */}
+            {/* Broadcast Emblem: 9 · Cifras y Letras · A */}
             <div className="flex items-center justify-center gap-3.5 sm:gap-5">
               <motion.div
                 initial={{ rotate: -18, scale: 0.4, opacity: 0 }}
@@ -251,8 +251,8 @@ export function IntroSplash({
                     className="pointer-events-none absolute inset-y-0 w-14 -skew-x-20 bg-gradient-to-r from-transparent via-white/30 to-transparent"
                   />
                 )}
-                <span className="relative font-display font-black text-3xl sm:text-5xl tracking-tight bg-gradient-to-r from-cyan-300 via-white to-amber-300 bg-clip-text text-transparent">
-                  CYL2
+                <span className="relative font-display font-black text-xl sm:text-4xl tracking-tight whitespace-nowrap bg-gradient-to-r from-cyan-300 via-white to-amber-300 bg-clip-text text-transparent">
+                  Cifras y Letras
                 </span>
               </div>
 
@@ -269,10 +269,10 @@ export function IntroSplash({
             {/* Brand Headline */}
             <div className="space-y-1.5 px-4 py-2.5 rounded-2xl bg-black/50 backdrop-blur-sm border border-white/10">
               <h1 className="font-display font-black text-2xl sm:text-4xl tracking-tight text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.9)]">
-                CYL2: <span className="text-amber-400">Tu juego favorito</span>
+                Cifras y Letras: <span className="text-amber-400">Tu juego favorito</span>
               </h1>
               <p className="text-[11px] sm:text-xs font-mono uppercase tracking-[0.26em] text-cyan-300/95">
-                Cifras y Letras: Plató v4
+                Plató v4 · Edición TV
               </p>
             </div>
 

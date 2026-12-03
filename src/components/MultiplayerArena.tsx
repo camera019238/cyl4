@@ -44,6 +44,7 @@ import {
 import { dictionaryEngine, normalizeWord } from '../engine/dictionary';
 import { verifyWordViaApi } from '../engine/letrasApi';
 import {
+  closeMultiplayerRoom,
   createMultiplayerRoom,
   extendRoomRoundTimer,
   finalizeRoomRound,
@@ -71,12 +72,17 @@ import {
 import { soundEngine } from '../engine/sound';
 import type { AppSettings, PlayerStats } from '../engine/storage';
 import { AuthPanel } from './AuthModal';
+import {
+  CountdownClimaxOverlay,
+  getCountdownClimaxStageClass,
+} from './CountdownClimaxOverlay';
 
 interface MultiplayerArenaProps {
   stats: PlayerStats;
   settings?: AppSettings;
   initialPin?: string;
   onSyncMatchWin?: (won: boolean) => void;
+  onHostedRoomLockChange?: (lockedPin: string | null) => void;
 }
 
 interface MultiCifrasTile {
@@ -172,6 +178,7 @@ export function MultiplayerArena({
   settings,
   initialPin = '',
   onSyncMatchWin,
+  onHostedRoomLockChange,
 }: MultiplayerArenaProps) {
   const prefersReducedMotion = useReducedMotion();
   const isLowCpu = (settings?.cpuEfficiencyProfile ?? 'balanced') !== 'balanced';
@@ -223,6 +230,7 @@ export function MultiplayerArena({
 
   // Active room state
   const [activePin, setActivePin] = useState<string | null>(null);
+  const [createdByMePin, setCreatedByMePin] = useState<string | null>(null);
   const [room, setRoom] = useState<MultiplayerRoom | null>(null);
   const [players, setPlayers] = useState<RoomPlayer[]>([]);
   const [hostSubs, setHostSubs] = useState<RoomSubmission[]>([]);
@@ -257,10 +265,24 @@ export function MultiplayerArena({
   const prevUrgentSecRef = useRef<number>(-1);
 
   const isHost = Boolean(room && user && room.hostUid === user.uid);
+  const isHostedRoom = Boolean(
+    activePin &&
+      (createdByMePin === activePin || (room && user && room.hostUid === user.uid)),
+  );
   const myPlayer = useMemo(
     () => (user ? players.find((p) => p.uid === user.uid) ?? null : null),
     [players, user],
   );
+
+  useEffect(() => {
+    onHostedRoomLockChange?.(isHostedRoom && activePin ? activePin : null);
+  }, [isHostedRoom, activePin, onHostedRoomLockChange]);
+
+  useEffect(() => {
+    return () => {
+      onHostedRoomLockChange?.(null);
+    };
+  }, [onHostedRoomLockChange]);
 
   // Sync default nickname & color from profile
   useEffect(() => {
@@ -335,6 +357,7 @@ export function MultiplayerArena({
           setAnsweredUids([]);
           setMySubmission(null);
           setActivePin(null);
+          setCreatedByMePin(null);
           soundEngine.stopAllAudio();
           setCabeceraPlaying(false);
           setHubError('La sala se ha cerrado o no está disponible.');
@@ -668,6 +691,7 @@ export function MultiplayerArena({
         doubleFinalRound,
       });
       soundEngine.play('exact');
+      setCreatedByMePin(pin);
       setActivePin(pin);
     } catch (err) {
       soundEngine.play('error');
@@ -706,6 +730,7 @@ export function MultiplayerArena({
         photoURL: user.photoURL ?? undefined,
       });
       soundEngine.play('exact');
+      setCreatedByMePin(joinedRoom.hostUid === user.uid ? joinedRoom.roomPin : null);
       setActivePin(joinedRoom.roomPin);
     } catch (err) {
       soundEngine.play('error');
@@ -717,13 +742,49 @@ export function MultiplayerArena({
     }
   };
 
+  const handleCloseRoom = async () => {
+    const pinToClose = activePin ?? createdByMePin;
+    if (!pinToClose || !user) return;
+    setBusyAction(true);
+    setRoomActionError(null);
+    try {
+      await closeMultiplayerRoom(pinToClose);
+      soundEngine.stopAllAudio();
+      setCabeceraPlaying(false);
+      soundEngine.play('undo');
+      setCreatedByMePin(null);
+      setActivePin(null);
+      setRoom(null);
+      setPlayers([]);
+      setHostSubs([]);
+      setAnsweredUids([]);
+      setMySubmission(null);
+      setShowQrModal(false);
+      void refreshPublicRooms();
+    } catch (err) {
+      soundEngine.play('error');
+      setRoomActionError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cerrar la sala. Inténtalo de nuevo.',
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleLeaveRoom = async () => {
     if (!activePin || !user) return;
+    if (isHost || isHostedRoom || createdByMePin === activePin) {
+      await handleCloseRoom();
+      return;
+    }
     soundEngine.stopAllAudio();
     setCabeceraPlaying(false);
     soundEngine.play('tick');
     const pinToLeave = activePin;
     setActivePin(null);
+    setCreatedByMePin(null);
     setRoom(null);
     setPlayers([]);
     setHostSubs([]);
@@ -1647,14 +1708,27 @@ export function MultiplayerArena({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleLeaveRoom()}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-xs font-bold text-rose-200 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Salir</span>
-            </button>
+            {isHost || isHostedRoom ? (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseRoom()}
+                title="Las salas creadas solo se pueden abandonar cerrando la sala"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-rose-600/85 hover:bg-rose-500 border border-rose-400/70 text-xs font-extrabold text-white shadow-[0_0_14px_rgba(244,63,94,0.28)] cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{busyAction ? 'Cerrando…' : 'Cerrar sala'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleLeaveRoom()}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-xs font-bold text-rose-200 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Salir</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1938,8 +2012,31 @@ export function MultiplayerArena({
 
       {/* ==================== PLAYING ==================== */}
       {room.status === 'playing' && (
-        <div className="space-y-4">
-          <div className="bg-[#0F1B33] border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div
+          className={`space-y-4 ${getCountdownClimaxStageClass({
+            active: !mySubmission,
+            timeLeft,
+            configuredTime:
+              room.roundPhase === 'cifras'
+                ? room.cifrasSeconds
+                : room.letrasSeconds,
+            enabled: settings?.climaxFlashFinal5sEnabled ?? true,
+            reducedMotion: Boolean(
+              prefersReducedMotion || settings?.reducedMotion,
+            ),
+          })}`}
+        >
+          <CountdownClimaxOverlay
+            active={!mySubmission}
+            timeLeft={timeLeft}
+            configuredTime={
+              room.roundPhase === 'cifras'
+                ? room.cifrasSeconds
+                : room.letrasSeconds
+            }
+            enabled={settings?.climaxFlashFinal5sEnabled ?? true}
+          />
+          <div className="broadcast-card bg-[#0F1B33] border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-300">
@@ -1964,16 +2061,30 @@ export function MultiplayerArena({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <div
+              <motion.div
+                key={timeLeft <= 5 && !mySubmission ? `mp_tick_${timeLeft}` : 'mp_steady'}
+                initial={
+                  timeLeft <= 5 &&
+                  timeLeft > 0 &&
+                  !mySubmission &&
+                  (settings?.climaxFlashFinal5sEnabled ?? true) &&
+                  !prefersReducedMotion
+                    ? { scale: 1.45, rotate: -4 }
+                    : false
+                }
+                animate={{ scale: 1, rotate: 0 }}
+                transition={{ type: 'spring', stiffness: 480, damping: 14 }}
                 className={`px-4 py-2 rounded-2xl border font-mono font-black text-3xl tabular-nums flex items-center gap-2 ${
-                  timeLeft <= 10
-                    ? 'bg-rose-950/70 border-rose-400 text-rose-300'
-                    : 'bg-slate-950/80 border-cyan-500/40 text-cyan-300'
+                  timeLeft <= 5 && !mySubmission
+                    ? 'bg-rose-600/80 border-amber-300 text-white shadow-[0_0_26px_rgba(244,63,94,0.85)]'
+                    : timeLeft <= 10
+                      ? 'bg-rose-950/70 border-rose-400 text-rose-300'
+                      : 'bg-slate-950/80 border-cyan-500/40 text-cyan-300'
                 }`}
               >
                 <Clock className="w-5 h-5" />
                 <span>{timeLeft}s</span>
-              </div>
+              </motion.div>
 
               {isHost && (
                 <>
@@ -2440,13 +2551,24 @@ export function MultiplayerArena({
                 <span>Jugar revancha en esta sala</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => void handleLeaveRoom()}
-              className="min-h-[48px] px-6 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm cursor-pointer"
-            >
-              Volver al directorio
-            </button>
+            {isHost || isHostedRoom ? (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseRoom()}
+                className="min-h-[48px] px-6 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400/70 text-white font-extrabold text-sm cursor-pointer disabled:opacity-60"
+              >
+                {busyAction ? 'Cerrando sala…' : 'Cerrar sala'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleLeaveRoom()}
+                className="min-h-[48px] px-6 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm cursor-pointer"
+              >
+                Volver al directorio
+              </button>
+            )}
           </div>
         </div>
       )}

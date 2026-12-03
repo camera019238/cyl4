@@ -11,6 +11,7 @@ interface StudioTimerProps {
   allowExtraTime?: boolean;
   extraSeconds?: number;
   urgencyThreshold?: number;
+  climaxEnabled?: boolean;
   onTogglePause: () => void;
   onAddExtraTime: (seconds: number) => void;
 }
@@ -25,6 +26,7 @@ export function StudioTimer({
   allowExtraTime = true,
   extraSeconds = 15,
   urgencyThreshold = 10,
+  climaxEnabled = true,
   onTogglePause,
   onAddExtraTime,
 }: StudioTimerProps) {
@@ -38,6 +40,20 @@ export function StudioTimer({
   const strokeDashoffset = circumference * (1 - progress);
   const isUrgent =
     configuredTime > 0 && isRoundActive && timeLeft <= urgencyThreshold;
+  const isFinal5 =
+    climaxEnabled &&
+    configuredTime > 0 &&
+    isRoundActive &&
+    !isPaused &&
+    timeLeft > 0 &&
+    timeLeft <= 5;
+  const isClimaxBuildup =
+    climaxEnabled &&
+    configuredTime > 0 &&
+    isRoundActive &&
+    !isPaused &&
+    timeLeft > 5 &&
+    timeLeft <= 8;
   const isWarning =
     configuredTime > 0 &&
     isRoundActive &&
@@ -63,11 +79,15 @@ export function StudioTimer({
         },
       }}
       className={`relative overflow-hidden broadcast-card bg-gradient-to-br from-[#101F3E] via-[#0B162C] to-[#081021] border rounded-2xl p-4 flex flex-col items-center justify-center gap-3 ${
-        isUrgent
-          ? 'border-rose-500/75 shadow-[0_0_28px_rgba(244,63,94,0.24)]'
-          : isRoundActive
-            ? 'border-amber-400/50 shadow-[0_0_24px_rgba(251,191,36,0.12)]'
-            : 'border-cyan-500/35'
+        isFinal5
+          ? 'border-amber-300 shadow-[0_0_42px_rgba(244,63,94,0.65)]'
+          : isClimaxBuildup
+            ? 'border-orange-400/90 shadow-[0_0_32px_rgba(251,146,60,0.45)]'
+            : isUrgent
+              ? 'border-rose-500/75 shadow-[0_0_28px_rgba(244,63,94,0.24)]'
+              : isRoundActive
+                ? 'border-amber-400/50 shadow-[0_0_24px_rgba(251,191,36,0.12)]'
+                : 'border-cyan-500/35'
       }`}
     >
       {/* Top metallic gleam */}
@@ -83,16 +103,24 @@ export function StudioTimer({
       <span aria-hidden="true" className="pointer-events-none absolute bottom-2 right-2 w-2.5 h-2.5 border-b border-r border-cyan-400/50 rounded-br-xs" />
 
       <div className="text-[10px] font-mono font-bold uppercase tracking-[0.22em] text-slate-400">
-        Reloj del Plató
+        {isFinal5 ? '¡Clímax Final!' : 'Reloj del Plató'}
       </div>
 
       <motion.div
         animate={
-          isUrgent && !prefersReducedMotion
-            ? { scale: [1, 1.07, 1] }
-            : { scale: 1 }
+          isFinal5 && !prefersReducedMotion
+            ? { scale: [1, 1.15, 0.97, 1.12, 1], rotate: [0, -3, 3, -2, 0] }
+            : isClimaxBuildup && !prefersReducedMotion
+              ? { scale: [1, 1.07, 1] }
+              : isUrgent && !prefersReducedMotion
+                ? { scale: [1, 1.06, 1] }
+                : { scale: 1 }
         }
-        transition={{ duration: 0.55, repeat: isUrgent ? Infinity : 0, ease: 'easeInOut' }}
+        transition={{
+          duration: isFinal5 ? 0.44 : isClimaxBuildup ? 0.52 : 0.65,
+          repeat: isFinal5 || isClimaxBuildup || isUrgent ? Infinity : 0,
+          ease: 'easeInOut',
+        }}
         className="relative w-28 h-28 flex items-center justify-center"
       >
         {/* Rotating outer decorative chronometer tick ring */}
@@ -104,7 +132,11 @@ export function StudioTimer({
                 ? { rotate: 360 }
                 : { rotate: 0 }
             }
-            transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
+            transition={{
+              duration: isFinal5 ? 5 : isClimaxBuildup ? 11 : 24,
+              repeat: Infinity,
+              ease: 'linear',
+            }}
             className="absolute inset-0 w-full h-full"
             viewBox="0 0 112 112"
           >
@@ -113,9 +145,15 @@ export function StudioTimer({
               cy="56"
               r="52"
               stroke="currentColor"
-              strokeWidth="1.5"
-              strokeDasharray="2 7"
-              className={isUrgent ? 'text-rose-400/60' : 'text-cyan-400/35'}
+              strokeWidth={isFinal5 ? '2.5' : '1.5'}
+              strokeDasharray={isFinal5 ? '4 5' : '2 7'}
+              className={
+                isFinal5
+                  ? 'text-amber-300/90'
+                  : isUrgent
+                    ? 'text-rose-400/60'
+                    : 'text-cyan-400/35'
+              }
               fill="transparent"
             />
           </motion.svg>
@@ -141,11 +179,13 @@ export function StudioTimer({
             className={`${
               configuredTime === 0
                 ? 'text-cyan-400'
-                : isUrgent
-                  ? 'text-rose-500'
-                  : isWarning
-                    ? 'text-orange-400'
-                    : 'text-amber-400'
+                : isFinal5
+                  ? 'text-rose-400'
+                  : isUrgent
+                    ? 'text-rose-500'
+                    : isWarning
+                      ? 'text-orange-400'
+                      : 'text-amber-400'
             } transition-all duration-500 ease-linear`}
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
@@ -153,14 +193,26 @@ export function StudioTimer({
           />
         </svg>
         <motion.span
-          key={isUrgent ? timeLeft : 'steady'}
-          initial={isUrgent ? { scale: 1.25 } : false}
-          animate={{ scale: 1 }}
-          transition={{ type: 'spring', stiffness: 400, damping: 18 }}
+          key={isUrgent || isClimaxBuildup ? timeLeft : 'steady'}
+          initial={
+            isFinal5
+              ? { scale: 1.75, rotate: -6 }
+              : isUrgent || isClimaxBuildup
+                ? { scale: 1.3 }
+                : false
+          }
+          animate={{ scale: 1, rotate: 0 }}
+          transition={{
+            type: 'spring',
+            stiffness: isFinal5 ? 520 : 400,
+            damping: isFinal5 ? 12 : 18,
+          }}
           className={`absolute font-mono font-extrabold text-3xl tabular-nums ${
-            isUrgent
-              ? 'text-rose-400 drop-shadow-[0_0_12px_rgba(244,63,94,0.65)]'
-              : 'text-white'
+            isFinal5
+              ? 'text-amber-200 drop-shadow-[0_0_18px_rgba(244,63,94,0.95)]'
+              : isUrgent
+                ? 'text-rose-400 drop-shadow-[0_0_12px_rgba(244,63,94,0.65)]'
+                : 'text-white'
           }`}
         >
           {configuredTime === 0 ? '∞' : timeLeft}

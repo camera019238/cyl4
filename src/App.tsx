@@ -29,6 +29,7 @@ import { MultiplayerArena } from './components/MultiplayerArena';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
+import { SimbolosPromoBanner } from './components/SimbolosPromoBanner';
 import { StatsView } from './components/StatsView';
 import { StudioLobbyPortal } from './components/StudioLobbyPortal';
 import { useAuth } from './contexts/AuthContext';
@@ -167,11 +168,36 @@ export default function App() {
     getInitialInvitePin() ? false : settings.showIntroOnStart,
   );
   const [entranceCycle, setEntranceCycle] = useState(0);
+  const [lockedHostedRoomPin, setLockedHostedRoomPin] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
-    soundEngine.setConfig(true, settings.volume, settings.speechRate);
+    if (!lockedHostedRoomPin) return;
+    if (activeTab !== 'multijugador') {
+      setActiveTab('multijugador');
+    }
+    if (activePage !== 'lobby') {
+      setActivePage('lobby');
+      setStagePhase('idle');
+    }
+  }, [lockedHostedRoomPin, activeTab, activePage]);
+
+  useEffect(() => {
+    soundEngine.setConfig(
+      true,
+      settings.volume,
+      settings.speechRate,
+      !showIntro && settings.ambientMusicEnabled,
+      {
+        soundLengthProfile: settings.soundLengthProfile,
+        studioReverbLevel: settings.studioReverbLevel,
+        applauseAndCrowdEnabled: settings.applauseAndCrowdEnabled,
+        uiTransitionSoundsEnabled: settings.uiTransitionSoundsEnabled,
+      },
+    );
     saveSettings({ ...settings, soundEnabled: true });
-  }, [settings]);
+  }, [settings, showIntro]);
 
   useEffect(() => {
     const handleDevShortcut = (e: KeyboardEvent) => {
@@ -250,6 +276,7 @@ export default function App() {
       }
       enterBrowserFullscreen();
       soundEngine.play('gong');
+      soundEngine.play('stageWhoosh');
       setStagePhase('leaving-to-game');
       if (transitionTimerRef.current !== null) {
         window.clearTimeout(transitionTimerRef.current);
@@ -273,7 +300,7 @@ export default function App() {
     if (stagePhase !== 'idle' || activePage === 'lobby') return;
     exitBrowserFullscreen();
     soundEngine.stopRoundTrack();
-    soundEngine.play('tick');
+    soundEngine.play('stageWhoosh');
     setStagePhase('leaving-to-lobby');
     if (transitionTimerRef.current !== null) {
       window.clearTimeout(transitionTimerRef.current);
@@ -297,7 +324,33 @@ export default function App() {
   }, [activePage, stagePhase]);
 
   useEffect(() => {
+    if (!lockedHostedRoomPin) return;
+    try {
+      window.history.pushState(
+        { lockedRoom: lockedHostedRoomPin },
+        '',
+        window.location.pathname + window.location.search,
+      );
+    } catch {
+      // Ignore history API restrictions in embedded sandboxes
+    }
+  }, [lockedHostedRoomPin]);
+
+  useEffect(() => {
     const onPopState = () => {
+      if (lockedHostedRoomPin) {
+        soundEngine.play('error');
+        try {
+          window.history.pushState(
+            { lockedRoom: lockedHostedRoomPin },
+            '',
+            window.location.pathname + window.location.search,
+          );
+        } catch {
+          // Ignore history API restrictions in embedded sandboxes
+        }
+        return;
+      }
       if (stagePhase !== 'idle') return;
       if (activePage === 'game') {
         handleBackToLobby();
@@ -309,7 +362,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [activePage, stagePhase, handleBackToLobby]);
+  }, [activePage, stagePhase, handleBackToLobby, lockedHostedRoomPin]);
 
   const handleRecordRound = useCallback(
     (entry: RoundHistoryEntry) => {
@@ -434,12 +487,16 @@ export default function App() {
   }, []);
 
   const handleReplayIntro = useCallback(() => {
+    if (lockedHostedRoomPin) {
+      soundEngine.play('error');
+      return;
+    }
     soundEngine.stopRoundTrack();
     setSettingsOpen(false);
     setActivePage('lobby');
     setStagePhase('idle');
     setShowIntro(true);
-  }, []);
+  }, [lockedHostedRoomPin]);
 
   const showLobbyShell =
     !showIntro && activePage === 'lobby' && stagePhase === 'idle';
@@ -449,10 +506,17 @@ export default function App() {
     !showIntro && activePage === 'game' && stagePhase === 'idle';
 
   const isEcoMode = settings.cpuEfficiencyProfile !== 'balanced';
+  const effectiveJuice =
+    settings.reducedMotion || isEcoMode ? 'sutil' : settings.animationJuiceLevel;
 
   const rootVisualClasses = [
     'min-h-screen flex flex-col bg-[#070D19] text-slate-100 studio-backdrop overflow-x-hidden',
     `studio-theme-${settings.studioTheme}`,
+    `font-theme-${settings.fontTheme}`,
+    `juice-level-${effectiveJuice}`,
+    settings.tileBouncePhysics && !settings.reducedMotion && !isEcoMode
+      ? 'juice-tile-bounce'
+      : '',
     settings.highContrastTiles ? 'high-contrast-tiles' : '',
     settings.fontScale === 'large'
       ? 'font-scale-large'
@@ -470,8 +534,18 @@ export default function App() {
     .filter(Boolean)
     .join(' ');
 
+  const motionSpringTransition =
+    effectiveJuice === 'jugoso'
+      ? { type: 'spring' as const, stiffness: 360, damping: 16, mass: 0.9 }
+      : effectiveJuice === 'plato'
+        ? { type: 'spring' as const, stiffness: 290, damping: 22 }
+        : { duration: 0.16, ease: 'easeOut' as const };
+
   return (
-    <MotionConfig reducedMotion={settings.reducedMotion || isEcoMode ? 'always' : 'user'}>
+    <MotionConfig
+      reducedMotion={settings.reducedMotion || isEcoMode ? 'always' : 'user'}
+      transition={motionSpringTransition}
+    >
       <div className={rootVisualClasses}>
       <AnimatePresence>
         {showIntro && (
@@ -553,53 +627,65 @@ export default function App() {
                   </div>
                 </motion.div>
 
-                <motion.nav
-                  initial={{ y: -18, scale: 0.92, opacity: 0 }}
-                  animate={{
-                    y: 0,
-                    scale: 1,
-                    opacity: 1,
-                    transition: { type: 'spring', stiffness: 280, damping: 20, delay: 0.14 },
-                  }}
-                  aria-label="Navegación principal"
-                  className="hidden md:flex items-center gap-1 bg-slate-900/80 border border-slate-800 p-1 rounded-xl"
-                >
-                  {NAV_TABS.map((tab, idx) => {
-                    const Icon = tab.icon;
-                    const isActive = activeTab === tab.id;
-                    return (
-                      <motion.button
-                        key={tab.id}
-                        type="button"
-                        initial={{ opacity: 0, y: -10, scale: 0.9 }}
-                        animate={{
-                          opacity: 1,
-                          y: 0,
-                          scale: 1,
-                          transition: {
-                            type: 'spring',
-                            stiffness: 320,
-                            damping: 19,
-                            delay: 0.16 + idx * 0.045,
-                          },
-                        }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => {
-                          soundEngine.play('tick');
-                          setActiveTab(tab.id);
-                        }}
-                        className={`inline-flex items-center gap-2 min-h-[40px] px-3.5 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                          isActive
-                            ? 'bg-cyan-500 text-slate-950 font-bold'
-                            : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span>{tab.label}</span>
-                      </motion.button>
-                    );
-                  })}
-                </motion.nav>
+                {lockedHostedRoomPin ? (
+                  <div
+                    role="status"
+                    className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-rose-950/60 border border-rose-500/45 text-xs font-bold text-rose-200 whitespace-nowrap"
+                  >
+                    <Users className="w-4 h-4 text-rose-300 shrink-0" />
+                    <span>
+                      Sala <strong className="font-mono text-amber-300">{lockedHostedRoomPin}</strong> activa · Cierra la sala para volver
+                    </span>
+                  </div>
+                ) : (
+                  <motion.nav
+                    initial={{ y: -18, scale: 0.92, opacity: 0 }}
+                    animate={{
+                      y: 0,
+                      scale: 1,
+                      opacity: 1,
+                      transition: { type: 'spring', stiffness: 280, damping: 20, delay: 0.14 },
+                    }}
+                    aria-label="Navegación principal"
+                    className="hidden md:flex items-center gap-1 bg-slate-900/80 border border-slate-800 p-1 rounded-xl"
+                  >
+                    {NAV_TABS.map((tab, idx) => {
+                      const Icon = tab.icon;
+                      const isActive = activeTab === tab.id;
+                      return (
+                        <motion.button
+                          key={tab.id}
+                          type="button"
+                          initial={{ opacity: 0, y: -10, scale: 0.9 }}
+                          animate={{
+                            opacity: 1,
+                            y: 0,
+                            scale: 1,
+                            transition: {
+                              type: 'spring',
+                              stiffness: 320,
+                              damping: 19,
+                              delay: 0.16 + idx * 0.045,
+                            },
+                          }}
+                          whileTap={{ scale: 0.95 }}
+                          onClick={() => {
+                            soundEngine.play('tick');
+                            setActiveTab(tab.id);
+                          }}
+                          className={`inline-flex items-center gap-2 min-h-[40px] px-3.5 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-cyan-500 text-slate-950 font-bold'
+                              : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span>{tab.label}</span>
+                        </motion.button>
+                      );
+                    })}
+                  </motion.nav>
+                )}
 
                 <motion.div
                   initial={{ x: 24, opacity: 0 }}
@@ -610,21 +696,25 @@ export default function App() {
                   }}
                   className="flex items-center gap-2 shrink-0"
                 >
-                  {pwaBannerDismissed && <PWAInstallButton compact />}
-                  <motion.a
-                    href="https://test-cyl-3.pages.dev"
-                    target="_top"
-                    rel="noopener noreferrer"
-                    onClick={() => soundEngine.play('tick')}
-                    whileHover={{ scale: 1.04 }}
-                    whileTap={{ scale: 0.94 }}
-                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border border-cyan-400/65 text-cyan-200 text-xs font-extrabold whitespace-nowrap shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-colors cursor-pointer"
-                    title="Abrir edición en solitario (test-cyl-3.pages.dev)"
-                  >
-                    <Globe className="w-4 h-4 text-cyan-300 shrink-0" />
-                    <span>Solitario</span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  </motion.a>
+                  {pwaBannerDismissed && !lockedHostedRoomPin && (
+                    <PWAInstallButton compact />
+                  )}
+                  {!lockedHostedRoomPin && (
+                    <motion.a
+                      href="https://test-cyl-3.pages.dev"
+                      target="_top"
+                      rel="noopener noreferrer"
+                      onClick={() => soundEngine.play('tick')}
+                      whileHover={{ scale: 1.04 }}
+                      whileTap={{ scale: 0.94 }}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border border-cyan-400/65 text-cyan-200 text-xs font-extrabold whitespace-nowrap shadow-[0_0_18px_rgba(34,211,238,0.2)] transition-colors cursor-pointer"
+                      title="Abrir edición en solitario (test-cyl-3.pages.dev)"
+                    >
+                      <Globe className="w-4 h-4 text-cyan-300 shrink-0" />
+                      <span>Solitario</span>
+                      <ArrowUpRight className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    </motion.a>
+                  )}
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.04 }}
@@ -766,9 +856,15 @@ export default function App() {
                     <StudioLobbyPortal
                       stats={stats}
                       dictStats={dictStats}
+                      juiceLevel={effectiveJuice}
+                      floatingSpotlights={
+                        settings.floatingSpotlightEffects &&
+                        !settings.reducedMotion &&
+                        !isEcoMode
+                      }
                       onOpenModesPage={handleOpenModesPage}
                       onOpenMultiplayer={() => {
-                        soundEngine.play('tick');
+                        soundEngine.play('stageWhoosh');
                         setActiveTab('multijugador');
                       }}
                     />
@@ -791,6 +887,7 @@ export default function App() {
                       stats={stats}
                       settings={settings}
                       initialPin={initialInvitePin}
+                      onHostedRoomLockChange={setLockedHostedRoomPin}
                       onSyncMatchWin={(won) => {
                         void syncStatsToCloud(stats, won);
                       }}
@@ -875,46 +972,68 @@ export default function App() {
                   </motion.div>
                 )}
               </AnimatePresence>
+              {settings.showSimbolosAds && !lockedHostedRoomPin && (
+                <div className="max-w-5xl mx-auto mt-6">
+                  <SimbolosPromoBanner
+                    compact
+                    variant={
+                      activeTab === 'multijugador'
+                        ? 1
+                        : activeTab === 'desafios'
+                          ? 2
+                          : activeTab === 'diario'
+                            ? 3
+                            : activeTab === 'diccionario'
+                              ? 4
+                              : activeTab === 'estadisticas'
+                                ? 5
+                                : 0
+                    }
+                  />
+                </div>
+              )}
             </main>
 
-            <motion.nav
-              initial={{ y: 80, opacity: 0 }}
-              animate={{
-                y: 0,
-                opacity: 1,
-                transition: { type: 'spring', stiffness: 270, damping: 22, delay: 0.3 },
-              }}
-              exit={{
-                y: 92,
-                opacity: 0,
-                transition: { duration: 0.32, ease: [0.4, 0, 0.2, 1] },
-              }}
-              aria-label="Navegación móvil"
-              className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#070D19]/95 backdrop-blur-md border-t border-slate-800 pb-safe"
-            >
-              <div className="grid grid-cols-6 h-16">
-                {NAV_TABS.map((tab) => {
-                  const Icon = tab.icon;
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        soundEngine.play('tick');
-                        setActiveTab(tab.id);
-                      }}
-                      className={`flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-semibold transition-colors cursor-pointer ${
-                        isActive ? 'text-cyan-400' : 'text-slate-400'
-                      }`}
-                    >
-                      <Icon className="w-5 h-5" />
-                      <span>{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </motion.nav>
+            {!lockedHostedRoomPin && (
+              <motion.nav
+                initial={{ y: 80, opacity: 0 }}
+                animate={{
+                  y: 0,
+                  opacity: 1,
+                  transition: { type: 'spring', stiffness: 270, damping: 22, delay: 0.3 },
+                }}
+                exit={{
+                  y: 92,
+                  opacity: 0,
+                  transition: { duration: 0.32, ease: [0.4, 0, 0.2, 1] },
+                }}
+                aria-label="Navegación móvil"
+                className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#070D19]/95 backdrop-blur-md border-t border-slate-800 pb-safe"
+              >
+                <div className="grid grid-cols-6 h-16">
+                  {NAV_TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.play('tick');
+                          setActiveTab(tab.id);
+                        }}
+                        className={`flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isActive ? 'text-cyan-400' : 'text-slate-400'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </motion.nav>
+            )}
           </motion.div>
         )}
 
@@ -1070,6 +1189,7 @@ export default function App() {
               return false;
             }}
             onReplayIntro={handleReplayIntro}
+            disableReplayIntro={Boolean(lockedHostedRoomPin)}
             onOpenDevTools={() => {
               setSettingsOpen(false);
               setDevToolsOpen(true);
@@ -1100,8 +1220,18 @@ export default function App() {
         stats={stats}
         onChangeStats={setStats}
         dictStats={dictStats}
-        onJumpTab={setActiveTab}
+        onJumpTab={(tab) => {
+          if (lockedHostedRoomPin && tab !== 'multijugador') {
+            soundEngine.play('error');
+            return;
+          }
+          setActiveTab(tab);
+        }}
         onJumpPage={(page) => {
+          if (lockedHostedRoomPin && page !== 'lobby') {
+            soundEngine.play('error');
+            return;
+          }
           if (page === 'game') {
             handleEnterGamePage();
           } else {

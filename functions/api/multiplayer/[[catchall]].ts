@@ -436,14 +436,35 @@ export async function onRequest(context: { request: Request }): Promise<Response
     return Response.json(buildSnapshot(room, callerUid));
   }
 
-  // 3. Leave room: DELETE /api/multiplayer/rooms/:pin/leave
+  // 3. Leave room: DELETE /api/multiplayer/rooms/:pin/leave (guests only)
   if (method === 'DELETE' && subPath === '/leave') {
+    if (room.hostUid === callerUid) {
+      return Response.json(
+        {
+          error:
+            'El anfitrión no puede abandonar una sala creada; debe cerrarla.',
+        },
+        { status: 403 },
+      );
+    }
     const p = room.players[callerUid];
     if (p) {
       delete room.players[callerUid];
       appendSystemChat(room, `${p.displayName} ha salido de la sala.`);
       room.updatedAt = Date.now();
     }
+    return Response.json({ ok: true });
+  }
+
+  // 3b. Close room: DELETE /api/multiplayer/rooms/:pin (host only)
+  if (method === 'DELETE' && (subPath === '' || subPath === '/close')) {
+    if (room.hostUid !== callerUid) {
+      return Response.json(
+        { error: 'Solo el anfitrión puede cerrar esta sala.' },
+        { status: 403 },
+      );
+    }
+    delete edgeRooms[pin];
     return Response.json({ ok: true });
   }
 

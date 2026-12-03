@@ -882,93 +882,18 @@ async function startServer() {
     });
   });
 
-  // --- Native C&L Studio Auth Routes (No MFA / Firebase Console needed) ---
-  app.post('/api/auth/register', (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as {
-      displayName?: unknown;
-      email?: unknown;
-      password?: unknown;
-    };
-    const displayName =
-      typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 40) : '';
-    const email =
-      typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-
-    if (displayName.length < 2) {
-      res.status(400).json({ error: 'Escribe un nombre de al menos 2 caracteres.' });
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      res.status(400).json({ error: 'Introduce un correo electrónico válido.' });
-      return;
-    }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'La contraseña debe tener entre 6 y 128 caracteres.' });
-      return;
-    }
-
-    const exists = Object.values(studioStore.users).some(
-      (u) => u.provider === 'email' && u.email === email,
-    );
-    if (exists) {
-      res.status(409).json({
-        error: 'Ya existe una cuenta registrada con ese correo electrónico.',
-      });
-      return;
-    }
-
-    const uid = `usr_${crypto.randomUUID()}`;
-    const salt = crypto.randomBytes(16).toString('hex');
-    const now = Date.now();
-    const user: StoredUser = {
-      uid,
-      email,
-      displayName,
-      provider: 'email',
-      passwordSalt: salt,
-      passwordHash: hashPassword(password, salt),
-      avatarColor: pickAvatarColor(uid),
-      totalPoints: 0,
-      roundsPlayed: 0,
-      gamesPlayed: 0,
-      exactCifrasCount: 0,
-      longestWord: '',
-      multiplayerWins: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    studioStore.users[uid] = user;
-    schedulePersistStore();
-
-    res.status(201).json({
-      token: signSessionToken(uid),
-      profile: toPublicProfile(user),
+  // --- Native C&L Studio Auth Routes ---
+  app.post('/api/auth/register', (_req: Request, res: Response) => {
+    res.status(403).json({
+      error:
+        'El registro con correo requiere verificación por enlace mediante Firebase Authentication.',
     });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as { email?: unknown; password?: unknown };
-    const email =
-      typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-
-    if (!email || !password) {
-      res.status(400).json({ error: 'Introduce tu correo y contraseña.' });
-      return;
-    }
-
-    const user = Object.values(studioStore.users).find(
-      (u) => u.provider === 'email' && u.email === email,
-    );
-    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
-      res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
-      return;
-    }
-
-    res.json({
-      token: signSessionToken(user.uid),
-      profile: toPublicProfile(user),
+  app.post('/api/auth/login', (_req: Request, res: Response) => {
+    res.status(403).json({
+      error:
+        'El acceso con correo electrónico requiere iniciar sesión con cuenta verificada en Firebase Authentication.',
     });
   });
 
@@ -1036,6 +961,7 @@ async function startServer() {
       let verifiedEmail = '';
       let verifiedName = '';
       let verifiedPhoto = '';
+      let verifiedProvider: 'google' | 'email' = 'google';
 
       if (idToken && FIREBASE_WEB_CFG.apiKey) {
         const lookupRes = await fetch(
@@ -1054,16 +980,29 @@ async function startServer() {
           users?: Array<{
             localId?: string;
             email?: string;
+            emailVerified?: boolean;
             displayName?: string;
             photoUrl?: string;
+            providerUserInfo?: Array<{ providerId?: string }>;
           }>;
         };
         const fbRecord = lookupData.users?.[0];
         if (!fbRecord?.localId) {
-          res.status(401).json({ error: 'Cuenta de Google no válida.' });
+          res.status(401).json({ error: 'Cuenta de Google/Firebase no válida.' });
           return;
         }
-        verifiedUid = `ggl_${fbRecord.localId}`;
+        const isGoogleProvider =
+          Boolean(accessToken) ||
+          (Array.isArray(fbRecord.providerUserInfo) &&
+            fbRecord.providerUserInfo.some((p) => p?.providerId === 'google.com'));
+        if (!isGoogleProvider && fbRecord.emailVerified !== true) {
+          res.status(403).json({
+            error: 'Debes verificar tu correo electrónico antes de iniciar sesión.',
+          });
+          return;
+        }
+        verifiedProvider = isGoogleProvider ? 'google' : 'email';
+        verifiedUid = `${isGoogleProvider ? 'ggl' : 'fbe'}_${fbRecord.localId}`;
         verifiedEmail = (fbRecord.email ?? '').trim().toLowerCase();
         verifiedName = (fbRecord.displayName ?? '').trim();
         verifiedPhoto = (fbRecord.photoUrl ?? '').trim();
@@ -1099,14 +1038,14 @@ async function startServer() {
       }
 
       if (!verifiedUid) {
-        res.status(401).json({ error: 'No se pudo validar la sesión de Google.' });
+        res.status(401).json({ error: 'No se pudo validar la sesión.' });
         return;
       }
 
       const fallbackName =
         verifiedName ||
         (verifiedEmail ? verifiedEmail.split('@')[0] : '') ||
-        'Concursante Google';
+        'Concursante';
       const now = Date.now();
       const existing = studioStore.users[verifiedUid];
 
@@ -1114,7 +1053,7 @@ async function startServer() {
         existing.displayName = fallbackName.slice(0, 40);
         if (verifiedEmail) existing.email = verifiedEmail.slice(0, 160);
         if (verifiedPhoto) existing.photoURL = verifiedPhoto;
-        existing.provider = 'google';
+        existing.provider = verifiedProvider;
         existing.updatedAt = now;
         schedulePersistStore();
         res.json({
@@ -1129,7 +1068,7 @@ async function startServer() {
         email: verifiedEmail.slice(0, 160),
         displayName: fallbackName.slice(0, 40),
         photoURL: verifiedPhoto || undefined,
-        provider: 'google',
+        provider: verifiedProvider,
         passwordSalt: '',
         passwordHash: '',
         avatarColor: pickAvatarColor(verifiedUid),
@@ -1440,6 +1379,13 @@ async function startServer() {
       const user = req.authUser!;
       const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
       const room = studioStore.rooms[pin];
+      if (room && room.hostUid === user.uid) {
+        res.status(403).json({
+          error:
+            'El anfitrión no puede abandonar una sala creada; debe cerrarla.',
+        });
+        return;
+      }
       if (room && room.players[user.uid]) {
         const leftName = room.players[user.uid].displayName;
         delete room.players[user.uid];
@@ -1447,6 +1393,41 @@ async function startServer() {
         room.updatedAt = Date.now();
         schedulePersistStore();
         broadcastRoomUpdate(pin);
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.delete(
+    '/api/multiplayer/rooms/:pin',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      if (room.hostUid !== user.uid) {
+        res
+          .status(403)
+          .json({ error: 'Solo el anfitrión puede cerrar esta sala.' });
+        return;
+      }
+      delete studioStore.rooms[pin];
+      schedulePersistStore();
+      const sseClients = roomSseClients.get(pin);
+      if (sseClients) {
+        for (const client of sseClients) {
+          try {
+            client.res.write('event: closed\ndata: {"closed":true}\n\n');
+            client.res.end();
+          } catch {
+            // Ignore closed client socket
+          }
+        }
+        roomSseClients.delete(pin);
       }
       res.json({ ok: true });
     },

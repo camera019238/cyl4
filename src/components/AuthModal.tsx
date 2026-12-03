@@ -1,9 +1,12 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  CheckCircle2,
   KeyRound,
   LogOut,
   Mail,
+  MailCheck,
+  RefreshCw,
   Sparkles,
   User as UserIcon,
   X,
@@ -51,15 +54,20 @@ export function AuthPanel({
   onSuccess,
   onClose,
   title = 'Cifras y Letras: Plató v4',
-  subtitle = 'Inicia sesión con tu Cuenta de Google, entra al instante con un apodo o accede con correo electrónico.',
+  subtitle = 'Inicia sesión con tu Cuenta de Google, entra al instante con un apodo o regístrate verificando tu correo.',
 }: AuthPanelProps) {
   const {
     user,
     profile,
     isVerified,
+    pendingEmailVerification,
     signInQuick,
     signInWithEmail,
     registerWithEmail,
+    verifyEmailStatus,
+    resendVerificationEmail,
+    cancelPendingVerification,
+    sendPasswordReset,
     signInWithGoogle,
     logout,
     updateAvatarColor,
@@ -73,12 +81,38 @@ export function AuthPanel({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+
+  useEffect(() => {
+    if (!pendingEmailVerification) {
+      setResendCooldownSec(0);
+      return;
+    }
+    const updateCooldown = () => {
+      if (!pendingEmailVerification.lastSentAtMs) {
+        setResendCooldownSec(0);
+        return;
+      }
+      const rem = Math.max(
+        0,
+        Math.ceil(
+          (pendingEmailVerification.lastSentAtMs + 60_000 - Date.now()) / 1000,
+        ),
+      );
+      setResendCooldownSec(rem);
+    };
+    updateCooldown();
+    const id = window.setInterval(updateCooldown, 1000);
+    return () => window.clearInterval(id);
+  }, [pendingEmailVerification]);
 
   const handleQuickEnter = async (e: FormEvent) => {
     e.preventDefault();
     soundEngine.play('tick');
     setBusy(true);
     setError(null);
+    setInfoMsg(null);
     try {
       await signInQuick(quickName, quickColor);
       soundEngine.play('exact');
@@ -96,17 +130,90 @@ export function AuthPanel({
     soundEngine.play('tick');
     setBusy(true);
     setError(null);
+    setInfoMsg(null);
     try {
       if (mode === 'register') {
         if (displayName.trim().length < 2) {
           throw new Error('Escribe un nombre de al menos 2 caracteres.');
         }
         await registerWithEmail(displayName, email, password);
+        soundEngine.play('exact');
+        setInfoMsg(
+          'Te hemos enviado un enlace de verificación a tu bandeja de entrada.',
+        );
       } else {
-        await signInWithEmail(email, password);
+        const outcome = await signInWithEmail(email, password);
+        if (outcome === 'authenticated') {
+          soundEngine.play('exact');
+          onSuccess?.();
+        } else {
+          soundEngine.play('tick');
+          setInfoMsg(
+            'Tu correo aún está pendiente de verificación. Revisa tu bandeja o reenvía el enlace.',
+          );
+        }
       }
+    } catch (err) {
+      soundEngine.play('error');
+      setError(formatAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    soundEngine.play('tick');
+    setBusy(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      const ok = await verifyEmailStatus();
+      if (ok) {
+        soundEngine.play('exact');
+        onSuccess?.();
+      } else {
+        soundEngine.play('error');
+        setError(
+          'Todavía no aparece verificado. Abre el enlace que enviamos a tu correo (revisa Spam) y vuelve a pulsar.',
+        );
+      }
+    } catch (err) {
+      soundEngine.play('error');
+      setError(formatAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (resendCooldownSec > 0) return;
+    soundEngine.play('tick');
+    setBusy(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      await resendVerificationEmail();
       soundEngine.play('exact');
-      onSuccess?.();
+      setInfoMsg('Correo de verificación reenviado. Revisa tu bandeja y Spam.');
+    } catch (err) {
+      soundEngine.play('error');
+      setError(formatAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    soundEngine.play('tick');
+    setBusy(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      await sendPasswordReset(email);
+      soundEngine.play('exact');
+      setInfoMsg(
+        'Hemos enviado un enlace para restablecer tu contraseña a ese correo.',
+      );
     } catch (err) {
       soundEngine.play('error');
       setError(formatAuthError(err));
@@ -137,8 +244,17 @@ export function AuthPanel({
               <div className="font-display font-black text-lg text-white truncate">
                 {shownName}
               </div>
-              <div className="text-xs text-slate-400 truncate">
-                {user.email || 'Sesión rápida de plató (sin MFA)'}
+              <div className="flex items-center gap-1.5 text-xs text-slate-400 truncate">
+                <span className="truncate">
+                  {user.email || 'Sesión rápida de plató'}
+                </span>
+                {(user.provider === 'email' || user.provider === 'google') &&
+                  user.emailVerified && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold shrink-0">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Verificado
+                    </span>
+                  )}
               </div>
             </div>
           </div>
@@ -215,6 +331,110 @@ export function AuthPanel({
     );
   }
 
+  // Pending email verification screen
+  if (pendingEmailVerification) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-xl bg-amber-400/15 border border-amber-400/45 text-amber-300 flex items-center justify-center shrink-0">
+              <MailCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                Verificación de correo pendiente
+              </div>
+              <h2 className="font-display font-black text-xl text-white">
+                Revisa tu bandeja de entrada
+              </h2>
+            </div>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center cursor-pointer shrink-0"
+              aria-label="Cerrar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 space-y-2 text-sm text-slate-200 leading-relaxed">
+          <p>
+            Hemos enviado un enlace de confirmación a{' '}
+            <span className="font-mono font-bold text-cyan-300 break-all">
+              {pendingEmailVerification.email}
+            </span>
+            .
+          </p>
+          <p className="text-xs text-slate-400">
+            Abre el correo (revisa también la carpeta de Spam), haz clic en el
+            enlace de verificación y después pulsa el botón de abajo para entrar
+            al plató.
+          </p>
+        </div>
+
+        {infoMsg && (
+          <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-3.5 py-2.5 text-xs text-emerald-200 leading-relaxed">
+            {infoMsg}
+          </div>
+        )}
+
+        {error && (
+          <div className="rounded-xl bg-rose-500/15 border border-rose-400/45 px-3.5 py-2.5 text-xs text-rose-200 leading-relaxed">
+            {error}
+          </div>
+        )}
+
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleCheckVerification()}
+            className="w-full min-h-[46px] px-4 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950 font-display font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>
+              {busy ? 'Comprobando verificación…' : 'Ya he verificado mi correo'}
+            </span>
+          </button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy || resendCooldownSec > 0}
+              onClick={() => void handleResendVerification()}
+              className="min-h-[42px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>
+                {resendCooldownSec > 0
+                  ? `Reenviar (${resendCooldownSec}s)`
+                  : 'Reenviar correo'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                soundEngine.play('tick');
+                setError(null);
+                setInfoMsg(null);
+                void cancelPendingVerification();
+              }}
+              className="min-h-[42px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-bold text-xs cursor-pointer disabled:opacity-50"
+            >
+              Usar otro correo
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
@@ -256,6 +476,7 @@ export function AuthPanel({
           onClick={() => {
             setMode('quick');
             setError(null);
+            setInfoMsg(null);
           }}
           className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
             mode === 'quick'
@@ -270,6 +491,7 @@ export function AuthPanel({
           onClick={() => {
             setMode('login');
             setError(null);
+            setInfoMsg(null);
           }}
           className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
             mode === 'login'
@@ -284,6 +506,7 @@ export function AuthPanel({
           onClick={() => {
             setMode('register');
             setError(null);
+            setInfoMsg(null);
           }}
           className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
             mode === 'register'
@@ -302,6 +525,7 @@ export function AuthPanel({
             soundEngine.play('tick');
             setBusy(true);
             setError(null);
+            setInfoMsg(null);
             try {
               await signInWithGoogle();
               soundEngine.play('exact');
@@ -457,12 +681,24 @@ export function AuthPanel({
           </div>
 
           <div className="space-y-1">
-            <label
-              htmlFor="auth-password"
-              className="text-xs font-semibold text-slate-300 block"
-            >
-              Contraseña
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="auth-password"
+                className="text-xs font-semibold text-slate-300 block"
+              >
+                Contraseña
+              </label>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handlePasswordReset()}
+                  className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer disabled:opacity-50"
+                >
+                  ¿Olvidaste tu contraseña?
+                </button>
+              )}
+            </div>
             <div className="relative">
               <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -476,7 +712,18 @@ export function AuthPanel({
                 className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-950 border border-slate-700 focus:border-cyan-400 outline-none text-sm text-white select-text"
               />
             </div>
+            {mode === 'register' && (
+              <p className="text-[11px] text-slate-400">
+                Enviaremos un enlace de verificación a este correo antes de activar tu cuenta.
+              </p>
+            )}
           </div>
+
+          {infoMsg && (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-3.5 py-2.5 text-xs text-emerald-200 leading-relaxed">
+              {infoMsg}
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl bg-rose-500/15 border border-rose-400/45 px-3.5 py-2.5 text-xs text-rose-200 leading-relaxed">
@@ -492,7 +739,7 @@ export function AuthPanel({
             {busy
               ? 'Procesando…'
               : mode === 'register'
-                ? 'Crear cuenta al instante'
+                ? 'Crear cuenta y verificar correo'
                 : 'Iniciar sesión con correo'}
           </button>
         </form>

@@ -15,11 +15,57 @@ export type GameMode =
   | 'cifras'
   | 'letras';
 
-export type StudioThemeId = 'tv_azul' | 'galaxia_oro' | 'esmeralda' | 'carmesi';
+export type StudioThemeId =
+  | 'tv_azul'
+  | 'galaxia_oro'
+  | 'esmeralda'
+  | 'carmesi'
+  | 'neon_cyber'
+  | 'matrix_phos'
+  | 'amatista_real'
+  | 'eclipse_solar';
+
+export const SECRET_STUDIO_THEMES: {
+  id: StudioThemeId;
+  label: string;
+  desc: string;
+}[] = [
+  {
+    id: 'neon_cyber',
+    label: 'Neón Ciberpunk',
+    desc: 'Magenta eléctrico, cian láser y brillo arcade nocturno',
+  },
+  {
+    id: 'matrix_phos',
+    label: 'Fósforo Matrix',
+    desc: 'Terminal abisal verde fósforo CRT de alto voltaje',
+  },
+  {
+    id: 'amatista_real',
+    label: 'Amatista Real',
+    desc: 'Púrpura imperial con acentos oro rosado',
+  },
+  {
+    id: 'eclipse_solar',
+    label: 'Eclipse Solar',
+    desc: 'Obsidiana volcánica con corona naranja incandescente',
+  },
+];
+
+export type FontThemeId =
+  | 'jakarta_puro'
+  | 'plato_mix'
+  | 'vanguardia_syne'
+  | 'gala_editorial'
+  | 'clasico_tv';
 
 export type GlassBlurLevel = 'none' | 'soft' | 'full';
 export type UiFontScale = 'normal' | 'large' | 'xl';
 export type CpuEfficiencyProfile = 'balanced' | 'chromebook' | 'ultra_eco';
+export type SoundLengthProfile = 'compacto' | 'extenso' | 'gala';
+export type StudioReverbLevel = 'seco' | 'plato' | 'auditorio';
+export type AnimationJuiceLevel = 'sutil' | 'plato' | 'jugoso';
+export type DevToolsCornerPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
 
 export interface AppSettings {
   timeLimit: number;
@@ -29,6 +75,10 @@ export interface AppSettings {
   volume: number;
   tickAudioEnabled: boolean;
   ambientMusicEnabled: boolean;
+  soundLengthProfile: SoundLengthProfile;
+  studioReverbLevel: StudioReverbLevel;
+  applauseAndCrowdEnabled: boolean;
+  uiTransitionSoundsEnabled: boolean;
   hapticFeedbackEnabled: boolean;
   countdownBeepLastSeconds: number;
   roundsPerMatch: number;
@@ -59,7 +109,15 @@ export interface AppSettings {
   multiplayerAutoReadySound: boolean;
   multiplayerShowRankDeltas: boolean;
   studioTheme: StudioThemeId;
+  fontTheme: FontThemeId;
+  showSimbolosAds: boolean;
   reducedMotion: boolean;
+  animationJuiceLevel: AnimationJuiceLevel;
+  tileBouncePhysics: boolean;
+  confettiAndSparksEnabled: boolean;
+  floatingSpotlightEffects: boolean;
+  cardEntranceStagger: boolean;
+  climaxFlashFinal5sEnabled: boolean;
   showIntroOnStart: boolean;
   compactHeader: boolean;
   showBestPossibleSpoiler: boolean;
@@ -68,6 +126,9 @@ export interface AppSettings {
   confirmBeforeExitGame: boolean;
   autoSaveNotebookExact: boolean;
   devToolsEnabled: boolean;
+  devToolsCornerMode: boolean;
+  devToolsCornerPosition: DevToolsCornerPosition;
+  devToolsGoogleStyle: boolean;
   verboseConsoleLogging: boolean;
   bypassTimerInSoloTest: boolean;
   forceGeminiApiCheck: boolean;
@@ -280,6 +341,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   volume: 0.7,
   tickAudioEnabled: true,
   ambientMusicEnabled: true,
+  soundLengthProfile: 'extenso',
+  studioReverbLevel: 'plato',
+  applauseAndCrowdEnabled: true,
+  uiTransitionSoundsEnabled: true,
   hapticFeedbackEnabled: true,
   countdownBeepLastSeconds: 5,
   roundsPerMatch: 6,
@@ -310,7 +375,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   multiplayerAutoReadySound: true,
   multiplayerShowRankDeltas: true,
   studioTheme: 'tv_azul',
+  fontTheme: 'jakarta_puro',
+  showSimbolosAds: true,
   reducedMotion: false,
+  animationJuiceLevel: 'jugoso',
+  tileBouncePhysics: true,
+  confettiAndSparksEnabled: true,
+  floatingSpotlightEffects: true,
+  cardEntranceStagger: true,
+  climaxFlashFinal5sEnabled: true,
   showIntroOnStart: true,
   compactHeader: false,
   showBestPossibleSpoiler: true,
@@ -319,6 +392,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   confirmBeforeExitGame: false,
   autoSaveNotebookExact: false,
   devToolsEnabled: true,
+  devToolsCornerMode: false,
+  devToolsCornerPosition: 'bottom-right',
+  devToolsGoogleStyle: false,
   verboseConsoleLogging: true,
   bypassTimerInSoloTest: false,
   forceGeminiApiCheck: false,

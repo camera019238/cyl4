@@ -5,7 +5,42 @@
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-syne: "Syne", ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-syne {
+  font-family: var(--font-syne);
+}
+
+.font-theme-jakarta_puro {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.font-theme-plato_mix {
+  --font-display: "Bricolage Grotesque", "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.font-theme-vanguardia_syne {
+  --font-display: "Syne", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Space Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.font-theme-gala_editorial {
+  --font-display: "Fraunces", "Outfit", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.font-theme-clasico_tv {
   --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
@@ -33,6 +68,11 @@
     font-family: var(--font-sans);
     color: #f1f5f9;
     background-color: #070d19;
+  }
+
+  body,
+  .studio-backdrop {
+    font-family: var(--font-sans);
   }
 
   h1,
@@ -71,10 +111,138 @@
     radial-gradient(60% 40% at 50% 110%, rgba(245, 158, 11, 0.15), #0000 60%);
 }
 
+/* Secret thematic palettes unlocked exclusively via hidden DevTools command */
+.studio-theme-neon_cyber {
+  background-color: #090414;
+  background-image:
+    radial-gradient(85% 55% at 50% -10%, rgba(236, 72, 153, 0.34), #0000 65%),
+    radial-gradient(65% 45% at 15% 105%, rgba(34, 211, 238, 0.26), #0000 60%),
+    radial-gradient(50% 40% at 90% 90%, rgba(168, 85, 247, 0.2), #0000 60%);
+}
+
+.studio-theme-neon_cyber .studio-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(236, 72, 153, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 211, 238, 0.1) 1px, transparent 1px);
+}
+
+.studio-theme-neon_cyber .broadcast-card {
+  border-color: rgba(236, 72, 153, 0.42);
+  box-shadow:
+    inset 0 1px 0 0 rgba(244, 114, 182, 0.2),
+    0 18px 46px -16px rgba(236, 72, 153, 0.35);
+}
+
+.studio-theme-neon_cyber .game-tile {
+  background: linear-gradient(180deg, #4a1259 0%, #240b3b 100%);
+  border-color: #f472b6;
+  box-shadow: 0 4px #180629, 0 8px 18px rgba(236, 72, 153, 0.35);
+}
+
+.studio-theme-neon_cyber .game-tile:hover:not(:disabled) {
+  background: linear-gradient(180deg, #6d187f 0%, #341054 100%);
+  border-color: #22d3ee;
+}
+
+.studio-theme-matrix_phos {
+  background-color: #020b05;
+  background-image:
+    radial-gradient(85% 55% at 50% -10%, rgba(34, 197, 94, 0.28), #0000 65%),
+    radial-gradient(65% 45% at 50% 110%, rgba(16, 185, 129, 0.18), #0000 60%);
+}
+
+.studio-theme-matrix_phos .studio-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(34, 197, 94, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(74, 222, 128, 0.08) 1px, transparent 1px);
+}
+
+.studio-theme-matrix_phos .broadcast-card {
+  border-color: rgba(74, 222, 128, 0.38);
+  box-shadow:
+    inset 0 1px 0 0 rgba(74, 222, 128, 0.18),
+    0 18px 44px -16px rgba(34, 197, 94, 0.32);
+}
+
+.studio-theme-matrix_phos .game-tile {
+  background: linear-gradient(180deg, #0b3b1e 0%, #051f10 100%);
+  border-color: #4ade80;
+  color: #dcfce7;
+  box-shadow: 0 4px #021409, 0 8px 16px rgba(34, 197, 94, 0.3);
+}
+
+.studio-theme-matrix_phos .game-tile:hover:not(:disabled) {
+  background: linear-gradient(180deg, #11572c 0%, #082e18 100%);
+  border-color: #86efac;
+}
+
+.studio-theme-amatista_real {
+  background-color: #0e0619;
+  background-image:
+    radial-gradient(85% 55% at 50% -10%, rgba(168, 85, 247, 0.32), #0000 65%),
+    radial-gradient(60% 40% at 85% 110%, rgba(251, 113, 133, 0.2), #0000 60%);
+}
+
+.studio-theme-amatista_real .studio-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(192, 132, 252, 0.1) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(244, 114, 182, 0.08) 1px, transparent 1px);
+}
+
+.studio-theme-amatista_real .broadcast-card {
+  border-color: rgba(192, 132, 252, 0.42);
+  box-shadow:
+    inset 0 1px 0 0 rgba(216, 180, 254, 0.18),
+    0 18px 46px -16px rgba(147, 51, 234, 0.38);
+}
+
+.studio-theme-amatista_real .game-tile {
+  background: linear-gradient(180deg, #3b1764 0%, #200a3c 100%);
+  border-color: #c084fc;
+  box-shadow: 0 4px #140527, 0 8px 18px rgba(168, 85, 247, 0.34);
+}
+
+.studio-theme-amatista_real .game-tile:hover:not(:disabled) {
+  background: linear-gradient(180deg, #4f1f85 0%, #2b0e52 100%);
+  border-color: #f9a8d4;
+}
+
+.studio-theme-eclipse_solar {
+  background-color: #120905;
+  background-image:
+    radial-gradient(85% 55% at 50% -10%, rgba(249, 115, 22, 0.34), #0000 65%),
+    radial-gradient(60% 40% at 15% 110%, rgba(250, 204, 21, 0.2), #0000 60%);
+}
+
+.studio-theme-eclipse_solar .studio-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(251, 146, 60, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(250, 204, 21, 0.08) 1px, transparent 1px);
+}
+
+.studio-theme-eclipse_solar .broadcast-card {
+  border-color: rgba(251, 146, 60, 0.42);
+  box-shadow:
+    inset 0 1px 0 0 rgba(253, 186, 116, 0.18),
+    0 18px 46px -16px rgba(234, 88, 12, 0.36);
+}
+
+.studio-theme-eclipse_solar .game-tile {
+  background: linear-gradient(180deg, #5c2208 0%, #2e1104 100%);
+  border-color: #fb923c;
+  box-shadow: 0 4px #1c0902, 0 8px 18px rgba(249, 115, 22, 0.35);
+}
+
+.studio-theme-eclipse_solar .game-tile:hover:not(:disabled) {
+  background: linear-gradient(180deg, #7c2d0b 0%, #431805 100%);
+  border-color: #fde047;
+}
+
 .game-tile {
   background: linear-gradient(#1e3a6e 0%, #102347 100%);
   border: 1.5px solid #38bdf873;
   box-shadow: 0 4px #09142b, 0 8px 16px #02061773;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
 
 .game-tile:hover:not(:disabled) {
@@ -86,6 +254,28 @@
 .game-tile:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: 0 2px #09142b, 0 4px 8px #02061766;
+}
+
+/* Juicy tile physics when configured in Settings */
+.juice-tile-bounce .game-tile:hover:not(:disabled) {
+  transform: translateY(-5px) scale(1.06) rotate(-1deg);
+  box-shadow: 0 7px #09142b, 0 14px 24px rgba(34, 211, 238, 0.26);
+}
+
+.juice-tile-bounce .game-tile:active:not(:disabled) {
+  transform: translateY(3px) scale(0.92, 0.88);
+  box-shadow: 0 1px #09142b, 0 3px 6px #02061766;
+}
+
+.juice-level-jugoso .broadcast-card {
+  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.28s ease, border-color 0.28s ease;
+}
+
+.juice-level-sutil .game-tile,
+.juice-level-sutil .game-tile:hover:not(:disabled),
+.juice-level-sutil .game-tile:active:not(:disabled) {
+  transition-duration: 0.12s;
+  transform: none;
 }
 
 .game-tile-selected {
@@ -171,4 +361,84 @@
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 80ms !important;
+}
+
+/* Countdown buildup (8s -> 6s) and final 5s exaggerated climax */
+@keyframes climaxHeartbeatSoft {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.015);
+  }
+}
+
+@keyframes climaxExaggeratedPulse {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  20% {
+    transform: scale(1.028) rotate(-0.55deg);
+  }
+  45% {
+    transform: scale(0.992) rotate(0.45deg);
+  }
+  70% {
+    transform: scale(1.022) rotate(-0.35deg);
+  }
+}
+
+@keyframes climaxTileJitter {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  25% {
+    transform: translateY(-3px) scale(1.045) rotate(-1.5deg);
+  }
+  75% {
+    transform: translateY(1px) scale(0.98) rotate(1.5deg);
+  }
+}
+
+@keyframes climaxBorderStrobe {
+  0%, 100% {
+    box-shadow: 0 0 24px rgba(244, 63, 94, 0.45), inset 0 0 18px rgba(251, 191, 36, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 46px rgba(251, 191, 36, 0.65), inset 0 0 28px rgba(34, 211, 238, 0.25);
+  }
+}
+
+.climax-buildup-1 {
+  filter: saturate(1.12) brightness(1.03);
+  transition: filter 0.45s ease;
+}
+
+.climax-buildup-2 {
+  filter: saturate(1.28) brightness(1.07);
+  animation: climaxHeartbeatSoft 0.85s ease-in-out infinite;
+  transition: filter 0.45s ease;
+}
+
+.climax-buildup-3 {
+  filter: saturate(1.48) brightness(1.12) contrast(1.05);
+  animation: climaxHeartbeatSoft 0.55s ease-in-out infinite;
+  transition: filter 0.35s ease;
+}
+
+.climax-final-5s {
+  filter: saturate(1.38) contrast(1.08);
+  animation: climaxExaggeratedPulse 0.46s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+}
+
+.climax-final-5s .broadcast-card {
+  animation: climaxBorderStrobe 0.48s ease-in-out infinite;
+}
+
+.climax-final-5s .game-tile:not(:disabled) {
+  animation: climaxTileJitter 0.52s ease-in-out infinite;
+}
+
+.climax-final-5s .game-tile:nth-child(even):not(:disabled) {
+  animation-delay: 0.13s;
 }
