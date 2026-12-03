@@ -1207,8 +1207,8 @@ export function SettingsModal({
                   onChange={(v) => update('climaxFlashFinal5sEnabled', v)}
                 />
                 <SettingToggleRow
-                  label="Anuncios de simbolos, ruffini y utilidades (Syne)"
-                  description="Muestra tarjetas promocionales con tipografía Syne hacia simbolos.pages.dev, ruffini.pages.dev y el resto de utilidades de jessesutils.pages.dev."
+                  label="Anuncios de simbolos, ruffini y utilidades"
+                  description="Muestra tarjetas promocionales rotativas (simbolos.pages.dev en Syne y el resto en fuentes variadas)."
                   checked={settings.showSimbolosAds}
                   onChange={(v) => update('showSimbolosAds', v)}
                 />

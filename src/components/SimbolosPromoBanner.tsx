@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { soundEngine } from '../engine/sound';
@@ -15,6 +15,8 @@ interface PromoSiteItem {
   href: string;
   sub: string;
   cta: string;
+  headlineFontClass: string;
+  bodyFontClass: string;
   gradientClass: string;
   borderClass: string;
   badgeClass: string;
@@ -29,6 +31,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://simbolos.pages.dev',
     sub: 'Miles de símbolos, glifos, flechas y caracteres especiales listos para copiar en dos clics.',
     cta: 'Abrir Símbolos',
+    headlineFontClass: 'font-syne',
+    bodyFontClass: 'font-syne',
     gradientClass: 'from-[#180d2c] via-[#121a3a] to-[#0f2438]',
     borderClass: 'border-fuchsia-400/45 shadow-[0_10px_32px_rgba(192,38,211,0.18)]',
     badgeClass: 'bg-amber-400/15 border-amber-300/40 text-amber-200',
@@ -41,6 +45,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://ruffini.pages.dev',
     sub: 'Resuelve y practica la regla de Ruffini paso a paso con raíces racionales y teoremas de 3º ESO.',
     cta: 'Practicar Ruffini',
+    headlineFontClass: 'font-[Space_Grotesk]',
+    bodyFontClass: 'font-[Space_Grotesk]',
     gradientClass: 'from-[#062119] via-[#0c1d2e] to-[#0a1829]',
     borderClass: 'border-emerald-400/45 shadow-[0_10px_32px_rgba(16,185,129,0.18)]',
     badgeClass: 'bg-emerald-400/15 border-emerald-300/40 text-emerald-200',
@@ -53,6 +59,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://mathcodelab.pages.dev',
     sub: 'Calculadora simbólica, gráficas 2D, Python en el navegador, JavaScript y matrices en una PWA.',
     cta: 'Abrir MathCodeLab',
+    headlineFontClass: 'font-[Space_Mono]',
+    bodyFontClass: 'font-[JetBrains_Mono]',
     gradientClass: 'from-[#0d1433] via-[#171238] to-[#0d2236]',
     borderClass: 'border-indigo-400/45 shadow-[0_10px_32px_rgba(99,102,241,0.2)]',
     badgeClass: 'bg-indigo-400/15 border-indigo-300/40 text-indigo-200',
@@ -65,6 +73,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://mateverso2026.pages.dev',
     sub: 'Ecuaciones, áreas, porcentajes, trigonometría y derivadas reunidas en una sola página.',
     cta: 'Ir a Mateverso',
+    headlineFontClass: 'font-[Bricolage_Grotesque]',
+    bodyFontClass: 'font-[Plus_Jakarta_Sans]',
     gradientClass: 'from-[#1f1208] via-[#1c132d] to-[#0f1f38]',
     borderClass: 'border-amber-400/45 shadow-[0_10px_32px_rgba(245,158,11,0.18)]',
     badgeClass: 'bg-amber-400/15 border-amber-300/40 text-amber-200',
@@ -77,6 +87,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://uniconverter.pages.dev',
     sub: 'Conversor completo con más de 500 unidades y todas las magnitudes esenciales de clase.',
     cta: 'Convertir unidades',
+    headlineFontClass: 'font-[Outfit]',
+    bodyFontClass: 'font-[Outfit]',
     gradientClass: 'from-[#07202b] via-[#0e1934] to-[#1a1333]',
     borderClass: 'border-cyan-400/45 shadow-[0_10px_32px_rgba(34,211,238,0.18)]',
     badgeClass: 'bg-cyan-400/15 border-cyan-300/40 text-cyan-200',
@@ -89,6 +101,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://pizarra.pages.dev',
     sub: 'Pizarra digital rápida para dibujar lo que quieras e instalar como app incluso sin internet.',
     cta: 'Abrir Pizarra',
+    headlineFontClass: 'font-[Fraunces]',
+    bodyFontClass: 'font-[Plus_Jakarta_Sans]',
     gradientClass: 'from-[#240d22] via-[#161533] to-[#0d2136]',
     borderClass: 'border-pink-400/45 shadow-[0_10px_32px_rgba(244,114,182,0.18)]',
     badgeClass: 'bg-pink-400/15 border-pink-300/40 text-pink-200',
@@ -101,6 +115,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://pwacodigo.pages.dev',
     sub: 'Abre archivos de código y extensiones poco comunes en Chromebook sin complicaciones.',
     cta: 'Ver PWA Código',
+    headlineFontClass: 'font-[JetBrains_Mono]',
+    bodyFontClass: 'font-[Space_Grotesk]',
     gradientClass: 'from-[#0d1f26] via-[#0f172a] to-[#1e1b4b]',
     borderClass: 'border-sky-400/45 shadow-[0_10px_32px_rgba(56,189,248,0.18)]',
     badgeClass: 'bg-sky-400/15 border-sky-300/40 text-sky-200',
@@ -113,6 +129,8 @@ const PROMO_SITES: PromoSiteItem[] = [
     href: 'https://jessesutils.pages.dev',
     sub: 'Portal con todas las utilidades de matemáticas, código y estudio creadas por Jesse He.',
     cta: 'Explorar portal',
+    headlineFontClass: 'font-[Bricolage_Grotesque]',
+    bodyFontClass: 'font-[Outfit]',
     gradientClass: 'from-[#0b1f29] via-[#131b36] to-[#241335]',
     borderClass: 'border-teal-400/45 shadow-[0_10px_32px_rgba(45,212,191,0.18)]',
     badgeClass: 'bg-teal-400/15 border-teal-300/40 text-teal-200',
@@ -125,12 +143,21 @@ export function SimbolosPromoBanner({
   variant = 0,
 }: SimbolosPromoBannerProps) {
   const prefersReducedMotion = useReducedMotion();
-  const [index, setIndex] = useState(
-    ((variant % PROMO_SITES.length) + PROMO_SITES.length) % PROMO_SITES.length,
+  const seedRef = useRef<number>(Math.floor(Math.random() * PROMO_SITES.length));
+  const [index, setIndex] = useState<number>(
+    () => (seedRef.current + Math.abs(variant)) % PROMO_SITES.length,
   );
+  const firstVariantRunRef = useRef(true);
 
   useEffect(() => {
-    setIndex(((variant % PROMO_SITES.length) + PROMO_SITES.length) % PROMO_SITES.length);
+    if (firstVariantRunRef.current) {
+      firstVariantRunRef.current = false;
+      return;
+    }
+    setIndex((prev) => {
+      const candidate = (seedRef.current + Math.abs(variant)) % PROMO_SITES.length;
+      return candidate === prev ? (prev + 1) % PROMO_SITES.length : candidate;
+    });
   }, [variant]);
 
   useEffect(() => {
@@ -186,7 +213,7 @@ export function SimbolosPromoBanner({
         >
           <div
             aria-hidden="true"
-            className="font-syne shrink-0 px-3 py-2 rounded-xl bg-white/8 border border-white/15 text-amber-200 font-extrabold text-sm sm:text-base tracking-wide"
+            className={`${item.headlineFontClass} shrink-0 px-3 py-2 rounded-xl bg-white/8 border border-white/15 text-amber-200 font-extrabold text-sm sm:text-base tracking-wide`}
           >
             {item.glyphs}
           </div>
@@ -198,11 +225,15 @@ export function SimbolosPromoBanner({
                 <Sparkles className="w-3 h-3" />
                 <span>{item.badge}</span>
               </span>
-              <span className="font-syne text-base sm:text-lg font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent">
+              <span
+                className={`${item.headlineFontClass} text-base sm:text-lg font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent`}
+              >
                 {item.headline}
               </span>
             </div>
-            <p className="font-syne text-xs sm:text-sm font-bold text-slate-200/90 leading-snug">
+            <p
+              className={`${item.bodyFontClass} text-xs sm:text-sm font-semibold text-slate-200/90 leading-snug`}
+            >
               {item.sub}
             </p>
           </div>
@@ -229,7 +260,7 @@ export function SimbolosPromoBanner({
           </button>
         </div>
         <span
-          className={`font-syne inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r ${item.ctaClass} text-slate-950 font-extrabold text-xs uppercase tracking-wide shrink-0 group-hover:brightness-110 transition`}
+          className={`${item.headlineFontClass} inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r ${item.ctaClass} text-slate-950 font-extrabold text-xs uppercase tracking-wide shrink-0 group-hover:brightness-110 transition`}
         >
           <span>{item.cta}</span>
           <ArrowUpRight className="w-4 h-4 shrink-0" />
