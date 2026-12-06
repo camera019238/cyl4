@@ -424,13 +424,29 @@ function normalizeSpanishWord(raw: string): string {
     .replace(/[ÚÙÜÛ]/g, 'U');
 }
 
+function normalizeStrictSpanishWord(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[ÀÄÂ]/g, 'A')
+    .replace(/[ÈËÊ]/g, 'E')
+    .replace(/[ÌÏÎ]/g, 'I')
+    .replace(/[ÒÖÔ]/g, 'O')
+    .replace(/[ÙÛ]/g, 'U')
+    .replace(/[^A-ZÁÉÍÓÚÜÑ]/g, '');
+}
+
+function countAcuteTildes(word: string): number {
+  return (word.match(/[ÁÉÍÓÚ]/g) ?? []).length;
+}
+
 function canFormFromRack(word: string, rack: string[]): boolean {
   const pool = new Map<string, number>();
   for (const ch of rack) {
     const norm = normalizeSpanishWord(ch);
     pool.set(norm, (pool.get(norm) ?? 0) + 1);
   }
-  for (const ch of word) {
+  for (const ch of normalizeSpanishWord(word)) {
     const rem = pool.get(ch) ?? 0;
     if (rem <= 0) return false;
     pool.set(ch, rem - 1);
@@ -438,19 +454,20 @@ function canFormFromRack(word: string, rack: string[]): boolean {
   return true;
 }
 
-function sanitizeRackSuggestions(rawList: unknown, rack: string[]): RackWordMatch[] {
+function sanitizeRackSuggestions(rawList: unknown, rack: string[], preserveAccents = false): RackWordMatch[] {
   if (!Array.isArray(rawList) || rack.length === 0) return [];
   const seen = new Set<string>();
   const out: RackWordMatch[] = [];
   for (const item of rawList) {
     const rec = item as { word?: unknown; detail?: unknown };
     if (typeof rec?.word !== 'string') continue;
-    const norm = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
-    if (norm.length < 2 || norm.length > rack.length || seen.has(norm) || !canFormFromRack(norm, rack)) continue;
-    seen.add(norm);
+    const base = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
+    const displayWord = preserveAccents ? normalizeStrictSpanishWord(rec.word) : base;
+    if (base.length < 2 || base.length > rack.length || seen.has(displayWord) || !canFormFromRack(base, rack)) continue;
+    seen.add(displayWord);
     out.push({
-      word: norm,
-      length: norm.length,
+      word: displayWord,
+      length: displayWord.length,
       detail: typeof rec.detail === 'string' && rec.detail.trim() ? rec.detail.trim() : 'palabra española verificada',
       category: 'base',
     });
@@ -585,6 +602,7 @@ export async function onRequestPost(context: {
       rackLetters?: unknown;
       includeSuggestions?: unknown;
       cpuDifficulty?: unknown;
+      strictAccents?: unknown;
     };
     if (typeof body.word !== 'string') {
       return Response.json({ error: 'Debes enviar una palabra de texto.' }, { status: 400 });
@@ -596,6 +614,7 @@ export async function onRequestPost(context: {
           .filter((s) => /^[A-ZÑ]$/.test(s))
       : [];
     const wantRackWords = body.includeSuggestions === true && rack.length >= 2;
+    const strictAccents = body.strictAccents === true;
     const cpuDifficulty =
       body.cpuDifficulty === 'aprendiz' ||
       body.cpuDifficulty === 'concursante' ||
@@ -603,8 +622,9 @@ export async function onRequestPost(context: {
         ? body.cpuDifficulty
         : undefined;
 
-    const normalized = normalizeSpanishWord(body.word);
-    if (normalized.length < 2 || normalized.length > 20 || !/^[A-ZÑ]+$/.test(normalized)) {
+    const normalized = strictAccents ? normalizeStrictSpanishWord(body.word) : normalizeSpanishWord(body.word);
+    const baseNormalized = normalizeSpanishWord(normalized);
+    if (normalized.length < 2 || normalized.length > 20 || !/^[A-ZÑ]+$/.test(baseNormalized)) {
       return Response.json({
         ok: true,
         word: normalized,
@@ -612,7 +632,15 @@ export async function onRequestPost(context: {
         reason: 'La palabra debe contener al menos 2 letras españolas válidas.',
       });
     }
-    if (rack.length > 0 && !canFormFromRack(normalized, rack)) {
+    if (strictAccents && countAcuteTildes(normalized) > 1) {
+      return Response.json({
+        ok: true,
+        word: normalized,
+        valid: false,
+        reason: 'Modo Ultra Hard: solo puedes colocar una tilde por palabra.',
+      });
+    }
+    if (rack.length > 0 && !canFormFromRack(baseNormalized, rack)) {
       return Response.json({
         ok: true,
         word: normalized,
@@ -628,9 +656,13 @@ export async function onRequestPost(context: {
       );
     }
 
+    const strictNote = strictAccents
+      ? \` MODO ULTRA HARD: Evalúa la palabra EXACTA "\${normalized}" respetando obligatoriamente las tildes RAE (si falta una tilde o sobra, responde valid: false).\`
+      : '';
+
     const prompt = wantRackWords
-      ? \`1) Verifica si la palabra española "\${normalized}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).\\n2) Además, a partir únicamente de estas \${rack.length} fichas disponibles [\${rack.join(', ')}] (cada ficha puede usarse como máximo una vez), sugiere hasta 12 palabras españolas válidas reales.\`
-      : \`Verifica si la palabra española "\${normalized}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).\`;
+      ? \`1) Verifica si la palabra española "\${normalized}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).\${strictNote}\\n2) Además, a partir únicamente de estas \${rack.length} fichas disponibles [\${rack.join(', ')}] (cada ficha puede usarse como máximo una vez), sugiere hasta 12 palabras españolas válidas reales.\`
+      : \`Verifica si la palabra española "\${normalized}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).\${strictNote}\`;
 
     const responseSchema = wantRackWords
       ? {
@@ -663,11 +695,11 @@ export async function onRequestPost(context: {
 
     const parsed = await callGeminiJson(
       apiKey,
-      'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON validando si la palabra existe en el español estándar (DRAE/RAE). Tu explicación ("reason") debe ir en español natural y ser breve (máximo 14 palabras).',
+      'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON validando si la palabra existe en el español estándar (DRAE/RAE). Tu explicación ("reason") debe ir en español natural y ser breve (máximo 14 palabras).' + (strictAccents ? ' MODO ULTRA HARD ACTIVO: Las tildes son obligatorias y estrictas; rechaza cualquier tilde faltante o incorrecta.' : ''),
       prompt,
       responseSchema,
     );
-    const bestWords = wantRackWords ? sanitizeRackSuggestions(parsed.suggestions, rack) : undefined;
+    const bestWords = wantRackWords ? sanitizeRackSuggestions(parsed.suggestions, rack, strictAccents) : undefined;
     return Response.json(
       {
         ok: true,
@@ -1669,13 +1701,29 @@ function normalizeSpanishWord(raw: string): string {
     .replace(/[ÚÙÜÛ]/g, 'U');
 }
 
+function normalizeStrictSpanishWord(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[ÀÄÂ]/g, 'A')
+    .replace(/[ÈËÊ]/g, 'E')
+    .replace(/[ÌÏÎ]/g, 'I')
+    .replace(/[ÒÖÔ]/g, 'O')
+    .replace(/[ÙÛ]/g, 'U')
+    .replace(/[^A-ZÁÉÍÓÚÜÑ]/g, '');
+}
+
+function countAcuteTildes(word: string): number {
+  return (word.match(/[ÁÉÍÓÚ]/g) ?? []).length;
+}
+
 function canFormFromRack(word: string, rack: string[]): boolean {
   const pool = new Map<string, number>();
   for (const ch of rack) {
     const norm = normalizeSpanishWord(ch);
     pool.set(norm, (pool.get(norm) ?? 0) + 1);
   }
-  for (const ch of word) {
+  for (const ch of normalizeSpanishWord(word)) {
     const rem = pool.get(ch) ?? 0;
     if (rem <= 0) return false;
     pool.set(ch, rem - 1);
@@ -1683,19 +1731,20 @@ function canFormFromRack(word: string, rack: string[]): boolean {
   return true;
 }
 
-function sanitizeRackSuggestions(rawList: unknown, rack: string[]): RackWordMatch[] {
+function sanitizeRackSuggestions(rawList: unknown, rack: string[], preserveAccents = false): RackWordMatch[] {
   if (!Array.isArray(rawList) || rack.length === 0) return [];
   const seen = new Set<string>();
   const out: RackWordMatch[] = [];
   for (const item of rawList) {
     const rec = item as { word?: unknown; detail?: unknown };
     if (typeof rec?.word !== 'string') continue;
-    const norm = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
-    if (norm.length < 2 || norm.length > rack.length || seen.has(norm) || !canFormFromRack(norm, rack)) continue;
-    seen.add(norm);
+    const base = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
+    const displayWord = preserveAccents ? normalizeStrictSpanishWord(rec.word) : base;
+    if (base.length < 2 || base.length > rack.length || seen.has(displayWord) || !canFormFromRack(base, rack)) continue;
+    seen.add(displayWord);
     out.push({
-      word: norm,
-      length: norm.length,
+      word: displayWord,
+      length: displayWord.length,
       detail: typeof rec.detail === 'string' && rec.detail.trim() ? rec.detail.trim() : 'palabra española verificada',
       category: 'base',
     });
@@ -1889,6 +1938,7 @@ export default {
         rackLetters?: unknown;
         includeSuggestions?: unknown;
         cpuDifficulty?: unknown;
+        strictAccents?: unknown;
       };
       if (typeof body.word !== 'string') {
         return Response.json({ error: 'Debes enviar una palabra de texto.' }, { status: 400 });
@@ -1900,22 +1950,30 @@ export default {
             .filter((s) => /^[A-ZÑ]$/.test(s))
         : [];
       const wantRackWords = body.includeSuggestions === true && rack.length >= 2;
+      const strictAccents = body.strictAccents === true;
       const cpuDifficulty =
         body.cpuDifficulty === 'aprendiz' ||
         body.cpuDifficulty === 'concursante' ||
         body.cpuDifficulty === 'maestro'
           ? body.cpuDifficulty
           : undefined;
-      const word = normalizeSpanishWord(body.word);
-      if (word.length < 2 || word.length > 20 || !/^[A-ZÑ]+$/.test(word)) {
+      const word = strictAccents ? normalizeStrictSpanishWord(body.word) : normalizeSpanishWord(body.word);
+      const baseNormalized = normalizeSpanishWord(word);
+      if (word.length < 2 || word.length > 20 || !/^[A-ZÑ]+$/.test(baseNormalized)) {
         return Response.json({ ok: true, word, valid: false, reason: 'La palabra debe contener al menos 2 letras españolas válidas.' });
       }
-      if (rack.length > 0 && !canFormFromRack(word, rack)) {
+      if (strictAccents && countAcuteTildes(word) > 1) {
+        return Response.json({ ok: true, word, valid: false, reason: 'Modo Ultra Hard: solo puedes colocar una tilde por palabra.' });
+      }
+      if (rack.length > 0 && !canFormFromRack(baseNormalized, rack)) {
         return Response.json({ ok: true, word, valid: false, reason: 'La palabra usa letras que no estaban disponibles en el atril.' });
       }
+      const strictNote = strictAccents
+        ? \` MODO ULTRA HARD: Evalúa la palabra EXACTA "\${word}" respetando obligatoriamente las tildes RAE (si falta o sobra tilde, responde valid: false).\`
+        : '';
       const prompt = wantRackWords
-        ? \`1) Verifica si la palabra española "\${word}" es válida en Cifras y Letras España.\\n2) Además, a partir únicamente de [\${rack.join(', ')}], sugiere hasta 12 palabras españolas válidas reales.\`
-        : \`Verifica si la palabra española "\${word}" es válida en Cifras y Letras España.\`;
+        ? \`1) Verifica si la palabra española "\${word}" es válida en Cifras y Letras España.\${strictNote}\\n2) Además, a partir únicamente de [\${rack.join(', ')}], sugiere hasta 12 palabras españolas válidas reales.\`
+        : \`Verifica si la palabra española "\${word}" es válida en Cifras y Letras España.\${strictNote}\`;
       const schema = wantRackWords
         ? {
             type: 'OBJECT',
@@ -1940,11 +1998,11 @@ export default {
           };
       const parsed = await callGeminiJson(
         apiKey,
-        'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON.',
+        'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON.' + (strictAccents ? ' MODO ULTRA HARD ACTIVO: Las tildes son obligatorias y estrictas; rechaza cualquier tilde faltante o incorrecta.' : ''),
         prompt,
         schema,
       );
-      const bestWords = wantRackWords ? sanitizeRackSuggestions(parsed.suggestions, rack) : undefined;
+      const bestWords = wantRackWords ? sanitizeRackSuggestions(parsed.suggestions, rack, strictAccents) : undefined;
       return Response.json({
         ok: true,
         word,

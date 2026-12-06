@@ -38,6 +38,7 @@ export async function verifyWordViaApi(
   options?: {
     includeSuggestions?: boolean;
     cpuDifficulty?: CpuDifficulty;
+    strictAccents?: boolean;
   },
 ): Promise<VerifyWordApiResponse> {
   try {
@@ -49,6 +50,7 @@ export async function verifyWordViaApi(
         rackLetters,
         includeSuggestions: options?.includeSuggestions ?? false,
         cpuDifficulty: options?.cpuDifficulty,
+        strictAccents: options?.strictAccents ?? false,
       }),
     });
 

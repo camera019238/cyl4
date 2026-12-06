@@ -185,13 +185,29 @@ function normalizeSpanishWord(raw: string): string {
     .replace(/[ÚÙÜÛ]/g, 'U');
 }
 
+function normalizeStrictSpanishWord(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[ÀÄÂ]/g, 'A')
+    .replace(/[ÈËÊ]/g, 'E')
+    .replace(/[ÌÏÎ]/g, 'I')
+    .replace(/[ÒÖÔ]/g, 'O')
+    .replace(/[ÙÛ]/g, 'U')
+    .replace(/[^A-ZÁÉÍÓÚÜÑ]/g, '');
+}
+
+function countAcuteTildes(word: string): number {
+  return (word.match(/[ÁÉÍÓÚ]/g) ?? []).length;
+}
+
 function canFormFromRack(word: string, rack: string[]): boolean {
   const pool = new Map<string, number>();
   for (const ch of rack) {
     const norm = normalizeSpanishWord(ch);
     pool.set(norm, (pool.get(norm) ?? 0) + 1);
   }
-  for (const ch of word) {
+  for (const ch of normalizeSpanishWord(word)) {
     const rem = pool.get(ch) ?? 0;
     if (rem <= 0) return false;
     pool.set(ch, rem - 1);
@@ -202,6 +218,7 @@ function canFormFromRack(word: string, rack: string[]): boolean {
 function sanitizeRackSuggestions(
   rawList: unknown,
   rack: string[],
+  preserveAccents = false,
 ): RackWordMatch[] {
   if (!Array.isArray(rawList) || rack.length === 0) return [];
   const seen = new Set<string>();
@@ -210,19 +227,22 @@ function sanitizeRackSuggestions(
   for (const item of rawList) {
     const rec = item as { word?: unknown; detail?: unknown };
     if (typeof rec?.word !== 'string') continue;
-    const norm = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
+    const base = normalizeSpanishWord(rec.word).replace(/[^A-ZÑ]/g, '');
+    const displayWord = preserveAccents
+      ? normalizeStrictSpanishWord(rec.word)
+      : base;
     if (
-      norm.length < 2 ||
-      norm.length > rack.length ||
-      seen.has(norm) ||
-      !canFormFromRack(norm, rack)
+      base.length < 2 ||
+      base.length > rack.length ||
+      seen.has(displayWord) ||
+      !canFormFromRack(base, rack)
     ) {
       continue;
     }
-    seen.add(norm);
+    seen.add(displayWord);
     out.push({
-      word: norm,
-      length: norm.length,
+      word: displayWord,
+      length: displayWord.length,
       detail:
         typeof rec.detail === 'string' && rec.detail.trim()
           ? rec.detail.trim()
@@ -284,13 +304,18 @@ async function verifyWordWithGemini(
   rack: string[],
   includeSuggestions: boolean,
   cpuDifficulty?: CpuDifficulty,
+  strictAccents = false,
 ): Promise<VerifyGeminiResult> {
   const wantRackWords = includeSuggestions && rack.length >= 2;
   const rackStr = rack.map((c) => normalizeSpanishWord(c)).join(', ');
 
+  const strictRuleNote = strictAccents
+    ? `\nREGLA ULTRA HARD DE TILDES ESTRICTAS: Evalúa la palabra EXACTA "${word}" respetando obligatoriamente su acentuación ortográfica RAE/DRAE (Á, É, Í, Ó, Ú). Si requiere tilde y falta o está en otra vocal (ej. CAMION en vez de CAMIÓN, ARBOL en vez de ÁRBOL), responde valid: false explicando la tilde correcta. Si no lleva tilde en español y el usuario puso una (ej. CÁSA), responde valid: false. Solo es valid: true si existe en la RAE y su tilde es 100% exacta.`
+    : '';
+
   const prompt = wantRackWords
-    ? `1) Verifica si la palabra española "${word}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).\n2) Además, a partir únicamente de estas ${rack.length} fichas disponibles [${rackStr}] (cada ficha puede usarse como máximo una vez), sugiere hasta 12 palabras españolas válidas reales (priorizando las más largas de 5 a ${rack.length} letras y también algunas de 3-4 letras).`
-    : `Verifica si la palabra española "${word}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).`;
+    ? `1) Verifica si la palabra española "${word}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).${strictRuleNote}\n2) Además, a partir únicamente de estas ${rack.length} fichas disponibles [${rackStr}] (cada ficha puede usarse como máximo una vez), sugiere hasta 12 palabras españolas válidas reales (priorizando las más largas de 5 a ${rack.length} letras y también algunas de 3-4 letras${strictAccents ? ', escritas con sus tildes RAE exactas' : ''}).`
+    : `Verifica si la palabra española "${word}" es válida según las reglas oficiales del concurso Cifras y Letras (España / RAE).${strictRuleNote}`;
 
   const responseSchema = wantRackWords
     ? {
@@ -339,10 +364,14 @@ async function verifyWordWithGemini(
         required: ['valid', 'reason'],
       };
 
+  const baseSystem =
+    'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON validando si la palabra existe en el español estándar (DRAE/RAE): se aceptan sustantivos comunes, adjetivos, adverbios, infinitivos y formas verbales conjugadas reales (sin plurales/femeninos inventados ni neologismos no recogidos). Se rechazan siglas, abreviaturas, símbolos, palabras en otros idiomas, interjecciones raras o nombres propios. Si se te piden sugerencias para un atril, propón exclusivamente palabras españolas reales formables con las letras exactas del atril sin exceder la frecuencia de cada letra. Tu explicación ("reason") debe ir en español natural y ser breve (máximo 14 palabras).';
+
   const { rawText, modelUsed } = await generateJsonWithModelFallback(ai, {
     contents: prompt,
-    systemInstruction:
-      'Eres el juez lingüístico oficial de Cifras y Letras España. Responde únicamente en JSON validando si la palabra existe en el español estándar (DRAE/RAE): se aceptan sustantivos comunes, adjetivos, adverbios, infinitivos y formas verbales conjugadas reales (sin plurales/femeninos inventados ni neologismos no recogidos). Se rechazan siglas, abreviaturas, símbolos, palabras en otros idiomas, interjecciones raras o nombres propios. Si se te piden sugerencias para un atril, propón exclusivamente palabras españolas reales formables con las letras exactas del atril sin exceder la frecuencia de cada letra. Tu explicación ("reason") debe ir en español natural y ser breve (máximo 14 palabras).',
+    systemInstruction: strictAccents
+      ? `${baseSystem} MODO ULTRA HARD ACTIVO: Las tildes son obligatorias y estrictas; rechaza cualquier palabra que omita una tilde requerida o lleve una tilde incorrecta.`
+      : baseSystem,
     responseSchema,
   });
 
@@ -356,7 +385,7 @@ async function verifyWordWithGemini(
   }
 
   const bestWords = wantRackWords
-    ? sanitizeRackSuggestions(parsed.suggestions, rack)
+    ? sanitizeRackSuggestions(parsed.suggestions, rack, strictAccents)
     : undefined;
 
   return {
@@ -2006,6 +2035,7 @@ async function startServer() {
         rackLetters?: unknown;
         includeSuggestions?: unknown;
         cpuDifficulty?: unknown;
+        strictAccents?: unknown;
       };
       if (typeof body.word !== 'string') {
         res.status(400).json({ error: 'Debes enviar una palabra de texto.' });
@@ -2019,6 +2049,7 @@ async function startServer() {
             .filter((s) => /^[A-ZÑ]$/.test(s))
         : [];
       const includeSuggestions = body.includeSuggestions === true;
+      const strictAccents = body.strictAccents === true;
       const cpuDifficulty =
         body.cpuDifficulty === 'aprendiz' ||
         body.cpuDifficulty === 'concursante' ||
@@ -2026,21 +2057,39 @@ async function startServer() {
           ? body.cpuDifficulty
           : undefined;
 
-      const normalized = normalizeSpanishWord(body.word);
-      if (normalized.length < 2 || normalized.length > 20 || !/^[A-ZÑ]+$/.test(normalized)) {
+      const judgeWord = strictAccents
+        ? normalizeStrictSpanishWord(body.word)
+        : normalizeSpanishWord(body.word);
+      const baseNormalized = normalizeSpanishWord(judgeWord);
+
+      if (
+        judgeWord.length < 2 ||
+        judgeWord.length > 20 ||
+        !/^[A-ZÑ]+$/.test(baseNormalized)
+      ) {
         res.json({
           ok: true,
-          word: normalized,
+          word: judgeWord,
           valid: false,
           reason: 'La palabra debe contener al menos 2 letras españolas válidas.',
         });
         return;
       }
 
-      if (rack.length > 0 && !canFormFromRack(normalized, rack)) {
+      if (strictAccents && countAcuteTildes(judgeWord) > 1) {
         res.json({
           ok: true,
-          word: normalized,
+          word: judgeWord,
+          valid: false,
+          reason: 'Modo Ultra Hard: solo puedes colocar una tilde por palabra.',
+        });
+        return;
+      }
+
+      if (rack.length > 0 && !canFormFromRack(baseNormalized, rack)) {
+        res.json({
+          ok: true,
+          word: judgeWord,
           valid: false,
           reason: 'La palabra usa letras que no estaban disponibles en el atril.',
         });
@@ -2061,14 +2110,15 @@ async function startServer() {
         try {
           const result = await verifyWordWithGemini(
             ai,
-            normalized,
+            judgeWord,
             rack,
             includeSuggestions,
             cpuDifficulty,
+            strictAccents,
           );
           res.json({
             ok: true,
-            word: normalized,
+            word: judgeWord,
             valid: result.valid,
             reason: result.reason,
             bestWords: result.bestWords,

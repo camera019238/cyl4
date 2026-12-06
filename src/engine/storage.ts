@@ -13,7 +13,8 @@ export type GameMode =
   | 'gran_experto'
   | 'maraton'
   | 'cifras'
-  | 'letras';
+  | 'letras'
+  | 'ultra_hard';
 
 export type StudioThemeId =
   | 'tv_azul'
@@ -102,6 +103,7 @@ export interface AppSettings {
   fastVerdictTransition: boolean;
   autoSubmitOnExactCifras: boolean;
   minWordLength: number;
+  ultraHardLetras: boolean;
   cifrasShowStepHistory: boolean;
   autoClearInvalidWord: boolean;
   multiplayerDefaultRounds: number;
@@ -368,6 +370,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fastVerdictTransition: false,
   autoSubmitOnExactCifras: false,
   minWordLength: 2,
+  ultraHardLetras: false,
   cifrasShowStepHistory: true,
   autoClearInvalidWord: false,
   multiplayerDefaultRounds: 6,

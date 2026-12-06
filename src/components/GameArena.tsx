@@ -143,7 +143,16 @@ const MODE_OPTIONS: { id: GameMode; label: string }[] = [
   { id: 'maraton', label: 'Maratón 10' },
   { id: 'cifras', label: 'Sólo Cifras' },
   { id: 'letras', label: 'Sólo Letras' },
+  { id: 'ultra_hard', label: 'Letras Ultra Hard' },
 ];
+
+const ACCENTED_VOWELS: Record<string, string> = {
+  A: 'Á',
+  E: 'É',
+  I: 'Í',
+  O: 'Ó',
+  U: 'Ú',
+};
 
 export const TIME_PRESETS: { v: number; label: string }[] = [
   { v: 30, label: '30s' },
@@ -333,7 +342,11 @@ export function GameArena({
   const prefersReducedMotion = useReducedMotion();
   const [mode, setMode] = useState<GameMode>(initialMode);
   const [phase, setPhase] = useState<GamePhase>(
-    initialMode === 'letras' || initialMode === 'la_llave' ? 'letras' : 'cifras',
+    initialMode === 'letras' ||
+      initialMode === 'la_llave' ||
+      initialMode === 'ultra_hard'
+      ? 'letras'
+      : 'cifras',
   );
   const [roundNum, setRoundNum] = useState(1);
   const [p1Score, setP1Score] = useState(0);
@@ -385,6 +398,19 @@ export function GameArena({
 
   const [letrasTiles, setLetrasTiles] = useState<LetrasTile[]>([]);
   const [wordDraftIds, setWordDraftIds] = useState<string[]>([]);
+  const [accentedTileId, setAccentedTileId] = useState<string | null>(null);
+  const [tildeDrag, setTildeDrag] = useState<{
+    active: boolean;
+    x: number;
+    y: number;
+    hoverTileId: string | null;
+    hoverBase: string | null;
+    hoverValidVowel: boolean;
+  } | null>(null);
+  const [tildeFeedback, setTildeFeedback] = useState<{
+    msg: string;
+    kind: 'ok' | 'err';
+  } | null>(null);
   const [hintText, setHintText] = useState<string | null>(null);
   const [hintLevel, setHintLevel] = useState(0);
   const [cachedRackMatches, setCachedRackMatches] = useState<
@@ -398,6 +424,10 @@ export function GameArena({
   const [verifyState, setVerifyState] =
     useState<RoundVerifyState | null>(null);
   const verifyAbortRef = useRef(0);
+  const tildeDragMovedRef = useRef(false);
+
+  const isUltraHardLetras =
+    phase === 'letras' && (mode === 'ultra_hard' || settings.ultraHardLetras);
 
   const isMultiRoundMatch =
     mode === 'partida' ||
@@ -440,8 +470,16 @@ export function GameArena({
 
   const wordDraft = useMemo(() => {
     const map = new Map(letrasTiles.map((t) => [t.id, t.letter]));
-    return wordDraftIds.map((id) => map.get(id) ?? '').join('');
-  }, [letrasTiles, wordDraftIds]);
+    return wordDraftIds
+      .map((id) => {
+        const base = map.get(id) ?? '';
+        if (isUltraHardLetras && id === accentedTileId) {
+          return ACCENTED_VOWELS[base] ?? base;
+        }
+        return base;
+      })
+      .join('');
+  }, [letrasTiles, wordDraftIds, isUltraHardLetras, accentedTileId]);
 
   const submittedCifrasTile = useMemo(() => {
     if (!submittedCifrasTileId) return null;
@@ -511,6 +549,82 @@ export function GameArena({
     });
   }, [phase, timeLeft, effectiveTimeLimit, isRoundActive, isPaused, duelCurtain]);
 
+  useEffect(() => {
+    if (!tildeFeedback) return;
+    const t = window.setTimeout(() => setTildeFeedback(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [tildeFeedback]);
+
+  useEffect(() => {
+    if (!tildeDrag?.active) return;
+
+    const findTileAtPoint = (clientX: number, clientY: number) => {
+      if (typeof document === 'undefined') return null;
+      const elements = document.elementsFromPoint(clientX, clientY);
+      for (const el of elements) {
+        const tileEl =
+          el instanceof HTMLElement
+            ? el.closest<HTMLElement>('[data-letras-tile-id]')
+            : null;
+        if (tileEl) {
+          const tileId = tileEl.dataset.letrasTileId ?? null;
+          const base = tileEl.dataset.letrasTileBase ?? null;
+          if (tileId && base) {
+            return {
+              tileId,
+              base,
+              isVowel: Boolean(ACCENTED_VOWELS[base]),
+            };
+          }
+        }
+      }
+      return null;
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      tildeDragMovedRef.current = true;
+      const hit = findTileAtPoint(e.clientX, e.clientY);
+      setTildeDrag({
+        active: true,
+        x: e.clientX,
+        y: e.clientY,
+        hoverTileId: hit?.tileId ?? null,
+        hoverBase: hit?.base ?? null,
+        hoverValidVowel: Boolean(hit?.isVowel),
+      });
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const hit = findTileAtPoint(e.clientX, e.clientY);
+      if (hit) {
+        if (hit.isVowel) {
+          setAccentedTileId(hit.tileId);
+          soundEngine.play('wildcard');
+          setTildeFeedback({
+            msg: `Tilde aplicada: ${hit.base} → ${ACCENTED_VOWELS[hit.base]}`,
+            kind: 'ok',
+          });
+        } else {
+          soundEngine.play('error');
+          setTildeFeedback({
+            msg: `"${hit.base}" es consonante: la tilde solo va en vocales (A, E, I, O, U).`,
+            kind: 'err',
+          });
+        }
+      }
+      setTildeDrag(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [tildeDrag?.active]);
+
   const resetBoardVisuals = useCallback((nextTime: number) => {
     verifyAbortRef.current += 1;
     soundEngine.stopRoundTrack();
@@ -535,6 +649,9 @@ export function GameArena({
     setIsAnswerDropOver(false);
     setLetrasTiles([]);
     setWordDraftIds([]);
+    setAccentedTileId(null);
+    setTildeDrag(null);
+    setTildeFeedback(null);
     setHintText(null);
     setHintLevel(0);
     setCachedRackMatches(null);
@@ -563,7 +680,11 @@ export function GameArena({
     (nextMode: GameMode) => {
       soundEngine.play('tick');
       const nextPhase: GamePhase =
-        nextMode === 'letras' || nextMode === 'la_llave' ? 'letras' : 'cifras';
+        nextMode === 'letras' ||
+        nextMode === 'la_llave' ||
+        nextMode === 'ultra_hard'
+          ? 'letras'
+          : 'cifras';
       lastInitialModeRef.current = nextMode;
       setMode(nextMode);
       setPhase(nextPhase);
@@ -589,7 +710,11 @@ export function GameArena({
     lastInitialModeRef.current = initialMode;
     if (pendingPuzzle) return;
     const nextPhase: GamePhase =
-      initialMode === 'letras' || initialMode === 'la_llave' ? 'letras' : 'cifras';
+      initialMode === 'letras' ||
+      initialMode === 'la_llave' ||
+      initialMode === 'ultra_hard'
+        ? 'letras'
+        : 'cifras';
     setMode(initialMode);
     setPhase(nextPhase);
     setRoundNum(1);
@@ -664,11 +789,14 @@ export function GameArena({
       setLetrasTiles(
         letters.map((letter, idx) => ({
           id: `l_${idx}_${letter}`,
-          letter,
+          letter: normalizeWord(letter),
           used: false,
         })),
       );
       setWordDraftIds([]);
+      setAccentedTileId(null);
+      setTildeDrag(null);
+      setTildeFeedback(null);
       setHintText(null);
       setHintLevel(0);
       setCachedRackMatches(null);
@@ -780,7 +908,10 @@ export function GameArena({
       setLlaveChallenge(null);
       setMatchFinished(false);
       nextRound = 1;
-      nextPhase = mode === 'letras' || mode === 'la_llave' ? 'letras' : 'cifras';
+      nextPhase =
+        mode === 'letras' || mode === 'la_llave' || mode === 'ultra_hard'
+          ? 'letras'
+          : 'cifras';
       setRoundNum(1);
       setPhase(nextPhase);
     } else if (outcome) {
@@ -1524,6 +1655,7 @@ export function GameArena({
       const apiPromise = verifyWordViaApi(word, rack, {
         includeSuggestions: true,
         cpuDifficulty,
+        strictAccents: isUltraHardLetras,
       });
 
       for (const sec of countdownSteps) {
@@ -1589,7 +1721,13 @@ export function GameArena({
         },
       });
     },
-    [finishLetrasVerdict, mode, settings.cpuDifficulty, settings.geminiVerifyDelay],
+    [
+      finishLetrasVerdict,
+      isUltraHardLetras,
+      mode,
+      settings.cpuDifficulty,
+      settings.geminiVerifyDelay,
+    ],
   );
 
   const handleUseLlaveSkipLevel = useCallback(async () => {
@@ -1892,7 +2030,15 @@ export function GameArena({
         }
         const ch = normalizeWord(e.key);
         if (/^[A-ZÑ]$/.test(ch)) {
-          const avail = letrasTiles.find((t) => !t.used && t.letter === ch);
+          const typedAccented = /^[ÁÉÍÓÚáéíóú]$/.test(e.key);
+          const avail =
+            (typedAccented
+              ? letrasTiles.find(
+                  (t) => !t.used && t.letter === ch && t.id === accentedTileId,
+                )
+              : letrasTiles.find(
+                  (t) => !t.used && t.letter === ch && t.id !== accentedTileId,
+                )) ?? letrasTiles.find((t) => !t.used && t.letter === ch);
           if (avail) {
             e.preventDefault();
             handleSelectLetrasTile(avail.id);
@@ -1962,6 +2108,7 @@ export function GameArena({
     handleUndoCifrasStep,
     handleApplyOp,
     handleSelectCifrasTile,
+    accentedTileId,
   ]);
 
   const currentShareCode = encodePuzzleCode(
@@ -2312,7 +2459,9 @@ export function GameArena({
               ? 'Enigma de La Llave (API)'
               : phase === 'cifras'
                 ? 'Prueba de Cifras'
-                : 'Prueba de Letras'}
+                : isUltraHardLetras
+                  ? 'Letras Ultra Hard · Tildes'
+                  : 'Prueba de Letras'}
             {mode === 'duelo_local' && isRoundActive
               ? ` · Turno Jugador ${duelTurn}`
               : ''}
@@ -2362,14 +2511,22 @@ export function GameArena({
             </div>
           ) : (
             <div className="relative z-10 flex flex-col items-center text-center mt-2">
-              <span className="text-xs font-medium text-slate-400 uppercase tracking-wider">
-                Atril de 10 fichas
+              <span
+                className={`text-xs font-medium uppercase tracking-wider ${
+                  isUltraHardLetras ? 'text-rose-300' : 'text-slate-400'
+                }`}
+              >
+                {isUltraHardLetras
+                  ? 'Ortografía estricta · Arrastra la tilde (1 máx.) a una vocal'
+                  : 'Atril de 10 fichas'}
               </span>
               <div className="text-xl sm:text-2xl font-display font-extrabold text-cyan-100 mt-1.5 drop-shadow-[0_2px_12px_rgba(34,211,238,0.25)]">
                 {awaitingVowels
                   ? 'Elige cuántas vocales quieres (3–6)'
                   : letrasTiles.length > 0
-                    ? 'Forma la palabra más larga del diccionario'
+                    ? isUltraHardLetras
+                      ? 'Añade la tilde correcta si tu palabra la necesita'
+                      : 'Forma la palabra más larga del diccionario'
                     : 'Pulsa Comenzar Ronda para jugar'}
               </div>
             </div>
@@ -2876,6 +3033,48 @@ export function GameArena({
                 </motion.div>
               )}
             </AnimatePresence>,
+            document.body,
+          )}
+
+        {typeof document !== 'undefined' &&
+          tildeDrag?.active &&
+          createPortal(
+            <div
+              aria-hidden="true"
+              style={{
+                left: tildeDrag.x,
+                top: tildeDrag.y,
+                transform: 'translate(-50%, -125%)',
+              }}
+              className="fixed z-[160] pointer-events-none flex flex-col items-center gap-1 select-none"
+            >
+              <div
+                className={`w-12 h-12 rounded-xl font-mono font-black text-3xl leading-none flex items-center justify-center border-2 shadow-2xl transition-transform ${
+                  tildeDrag.hoverTileId
+                    ? tildeDrag.hoverValidVowel
+                      ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-white text-slate-950 scale-110'
+                      : 'bg-rose-600 border-rose-200 text-white scale-95'
+                    : 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-200 text-slate-950'
+                }`}
+              >
+                ´
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider shadow-lg whitespace-nowrap ${
+                  tildeDrag.hoverTileId
+                    ? tildeDrag.hoverValidVowel
+                      ? 'bg-emerald-950/95 border border-emerald-400 text-emerald-200'
+                      : 'bg-rose-950/95 border border-rose-400 text-rose-200'
+                    : 'bg-slate-950/95 border border-amber-400/60 text-amber-200'
+                }`}
+              >
+                {tildeDrag.hoverTileId && tildeDrag.hoverBase
+                  ? tildeDrag.hoverValidVowel
+                    ? `${tildeDrag.hoverBase} → ${ACCENTED_VOWELS[tildeDrag.hoverBase]}`
+                    : `${tildeDrag.hoverBase}: solo vocales`
+                  : 'Suelta en una vocal'}
+              </span>
+            </div>,
             document.body,
           )}
 
@@ -3425,40 +3624,163 @@ export function GameArena({
             )}
 
             {!isLlaveEnigmaPhase && phase === 'letras' && letrasTiles.length > 0 && (
-              <div className="space-y-5">
-                <div className="flex flex-wrap justify-center gap-2 sm:gap-2.5">
-                  {letrasTiles.map((tile, idx) => (
-                    <motion.button
-                      key={tile.id}
-                      type="button"
-                      initial={{ opacity: 0, scale: 0.65, rotate: -8 }}
-                      animate={{
-                        opacity: tile.used ? 0.35 : 1,
-                        scale: tile.used ? 0.94 : 1,
-                        rotate: 0,
-                        transition: {
-                          type: 'spring',
-                          stiffness: 360,
-                          damping: 18,
-                          delay: idx * 0.03,
-                        },
-                      }}
-                      whileTap={tile.used ? undefined : { scale: 0.92 }}
-                      disabled={!isRoundActive || tile.used}
-                      onClick={() => handleSelectLetrasTile(tile.id)}
-                      className={`rounded-xl font-mono font-extrabold text-white flex items-center justify-center transition-colors cursor-pointer ${
-                        settings.largeTiles
-                          ? 'w-14 h-14 sm:w-16 sm:h-16 text-2xl sm:text-3xl'
-                          : 'w-12 h-12 sm:w-14 sm:h-14 text-xl sm:text-2xl'
-                      } ${
-                        tile.used
-                          ? 'bg-slate-900 border border-slate-800 text-slate-600'
-                          : 'game-tile'
+              <div className="relative space-y-5">
+                {isUltraHardLetras && (
+                  <div className="flex items-center justify-end sm:justify-between gap-2 pb-1">
+                    <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-rose-200/90">
+                      <Flame className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>
+                        Modo Ultra Hard: arrastra la tilde desde la esquina a una vocal si tu palabra la lleva (máx. 1).
+                      </span>
+                    </div>
+
+                    <div
+                      className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 backdrop-blur-md transition-colors ${
+                        accentedTileId
+                          ? 'bg-amber-950/55 border-amber-400/60 shadow-[0_0_20px_rgba(251,191,36,0.2)]'
+                          : 'bg-rose-950/50 border-rose-400/55 shadow-[0_0_20px_rgba(244,63,94,0.2)]'
                       }`}
                     >
-                      {tile.letter}
-                    </motion.button>
-                  ))}
+                      <button
+                        type="button"
+                        disabled={!isRoundActive}
+                        onPointerDown={(e) => {
+                          if (!isRoundActive) return;
+                          e.preventDefault();
+                          tildeDragMovedRef.current = false;
+                          soundEngine.play('tick');
+                          setTildeDrag({
+                            active: true,
+                            x: e.clientX,
+                            y: e.clientY,
+                            hoverTileId: null,
+                            hoverBase: null,
+                            hoverValidVowel: false,
+                          });
+                        }}
+                        onClick={() => {
+                          if (!isRoundActive || tildeDragMovedRef.current) return;
+                          setTildeFeedback({
+                            msg: 'Arrastra la tilde (´) desde esta esquina hasta cualquier vocal.',
+                            kind: 'ok',
+                          });
+                        }}
+                        title="Arrastra esta tilde a cualquier vocal (A, E, I, O, U)"
+                        className="touch-none select-none w-10 h-10 rounded-lg bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 font-mono font-black text-2xl leading-none flex items-center justify-center shadow-[0_4px_14px_rgba(251,191,36,0.45)] cursor-grab active:cursor-grabbing disabled:opacity-45"
+                      >
+                        ´
+                      </button>
+                      <div className="flex flex-col leading-tight pr-1">
+                        <span className="text-[10px] font-mono font-extrabold uppercase tracking-wider text-amber-300">
+                          {accentedTileId ? 'Tilde 0/1 libre' : 'Tilde 1/1 lista'}
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-200 whitespace-nowrap">
+                          {accentedTileId
+                            ? `En "${
+                                ACCENTED_VOWELS[
+                                  letrasTiles.find((t) => t.id === accentedTileId)
+                                    ?.letter ?? ''
+                                ] ?? ''
+                              }" · Arrastra para mover`
+                            : 'Arrastra a una vocal'}
+                        </span>
+                      </div>
+                      {accentedTileId && isRoundActive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.play('undo');
+                            setAccentedTileId(null);
+                            setTildeFeedback({
+                              msg: 'Tilde devuelta a la esquina (1/1 disponible).',
+                              kind: 'ok',
+                            });
+                          }}
+                          className="min-h-[30px] px-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-rose-300 whitespace-nowrap cursor-pointer"
+                        >
+                          Quitar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {tildeFeedback && isUltraHardLetras && (
+                  <div
+                    role="status"
+                    className={`text-xs font-semibold px-3 py-1.5 rounded-lg border text-center ${
+                      tildeFeedback.kind === 'ok'
+                        ? 'bg-amber-950/45 border-amber-400/45 text-amber-200'
+                        : 'bg-rose-950/55 border-rose-400/55 text-rose-200'
+                    }`}
+                  >
+                    {tildeFeedback.msg}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-center gap-2 sm:gap-2.5">
+                  {letrasTiles.map((tile, idx) => {
+                    const displayChar =
+                      isUltraHardLetras && accentedTileId === tile.id
+                        ? (ACCENTED_VOWELS[tile.letter] ?? tile.letter)
+                        : tile.letter;
+                    const isHoverTarget =
+                      tildeDrag?.active && tildeDrag.hoverTileId === tile.id;
+                    const hasTilde =
+                      isUltraHardLetras && accentedTileId === tile.id;
+                    return (
+                      <motion.button
+                        key={tile.id}
+                        type="button"
+                        data-letras-tile-id={tile.id}
+                        data-letras-tile-base={tile.letter}
+                        initial={{ opacity: 0, scale: 0.65, rotate: -8 }}
+                        animate={{
+                          opacity: tile.used ? 0.35 : 1,
+                          scale: isHoverTarget
+                            ? 1.12
+                            : tile.used
+                              ? 0.94
+                              : 1,
+                          rotate: 0,
+                          transition: {
+                            type: 'spring',
+                            stiffness: 360,
+                            damping: 18,
+                            delay: idx * 0.03,
+                          },
+                        }}
+                        whileTap={tile.used ? undefined : { scale: 0.92 }}
+                        disabled={!isRoundActive || tile.used}
+                        onClick={() => handleSelectLetrasTile(tile.id)}
+                        className={`relative rounded-xl font-mono font-extrabold text-white flex items-center justify-center transition-colors cursor-pointer ${
+                          settings.largeTiles
+                            ? 'w-14 h-14 sm:w-16 sm:h-16 text-2xl sm:text-3xl'
+                            : 'w-12 h-12 sm:w-14 sm:h-14 text-xl sm:text-2xl'
+                        } ${
+                          isHoverTarget
+                            ? tildeDrag?.hoverValidVowel
+                              ? 'game-tile-selected ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)]'
+                              : 'bg-rose-950/90 border-2 border-rose-400 text-rose-200 ring-2 ring-rose-400/70'
+                            : hasTilde
+                              ? 'game-tile ring-2 ring-amber-400 text-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.35)]'
+                              : tile.used
+                                ? 'bg-slate-900 border border-slate-800 text-slate-600'
+                                : 'game-tile'
+                        }`}
+                      >
+                        {displayChar}
+                        {hasTilde && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center shadow"
+                          >
+                            ´
+                          </span>
+                        )}
+                      </motion.button>
+                    );
+                  })}
                 </div>
 
                 <div className="border-t border-slate-800 pt-4 space-y-3">
@@ -3504,22 +3826,43 @@ export function GameArena({
                       </span>
                     ) : (
                       wordDraftIds.map((id, idx) => {
-                        const letter =
+                        const baseLetter =
                           letrasTiles.find((t) => t.id === id)?.letter ?? '';
+                        const hasTilde =
+                          isUltraHardLetras && accentedTileId === id;
+                        const displayLetter = hasTilde
+                          ? (ACCENTED_VOWELS[baseLetter] ?? baseLetter)
+                          : baseLetter;
+                        const isHoverTarget =
+                          tildeDrag?.active && tildeDrag.hoverTileId === id;
                         return (
                           <motion.button
                             key={`${id}_${idx}`}
                             type="button"
+                            data-letras-tile-id={id}
+                            data-letras-tile-base={baseLetter}
                             initial={{ opacity: 0, scale: 0.5, y: 12 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            animate={{
+                              opacity: 1,
+                              scale: isHoverTarget ? 1.12 : 1,
+                              y: 0,
+                            }}
                             whileTap={{ scale: 0.9 }}
                             transition={{ type: 'spring', stiffness: 420, damping: 18 }}
                             disabled={!isRoundActive}
                             onClick={() => handleRemoveLetterAt(idx)}
                             title="Pulsa para devolver esta ficha"
-                            className="w-11 h-12 rounded-lg bg-gradient-to-b from-amber-500/25 to-amber-600/15 border border-amber-400/70 text-amber-200 font-mono font-extrabold text-xl flex items-center justify-center hover:bg-rose-500/25 hover:border-rose-400 shadow-[0_4px_12px_rgba(251,191,36,0.16)] transition-colors cursor-pointer"
+                            className={`relative w-11 h-12 rounded-lg font-mono font-extrabold text-xl flex items-center justify-center transition-colors cursor-pointer ${
+                              isHoverTarget
+                                ? tildeDrag?.hoverValidVowel
+                                  ? 'bg-amber-400/35 border-2 border-amber-300 text-amber-100 ring-2 ring-amber-300 shadow-[0_0_20px_rgba(251,191,36,0.55)]'
+                                  : 'bg-rose-900/55 border-2 border-rose-400 text-rose-200 ring-2 ring-rose-400'
+                                : hasTilde
+                                  ? 'bg-gradient-to-b from-amber-400/40 to-rose-500/25 border-2 border-amber-300 text-amber-100 shadow-[0_4px_16px_rgba(251,191,36,0.35)]'
+                                  : 'bg-gradient-to-b from-amber-500/25 to-amber-600/15 border border-amber-400/70 text-amber-200 hover:bg-rose-500/25 hover:border-rose-400 shadow-[0_4px_12px_rgba(251,191,36,0.16)]'
+                            }`}
                           >
-                            {letter}
+                            {displayLetter}
                           </motion.button>
                         );
                       })

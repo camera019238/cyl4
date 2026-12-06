@@ -120,6 +120,14 @@ export const GAME_MODES_CATALOG: GameModeCatalogItem[] = [
     accent: 'violet',
     icon: Type,
   },
+  {
+    id: 'ultra_hard',
+    label: 'Letras Ultra Hard',
+    tag: 'Tildes · 1 Máx',
+    desc: 'Arrastra la única tilde desde la esquina a una vocal si tu palabra la lleva. Ortografía estricta.',
+    accent: 'rose',
+    icon: Flame,
+  },
 ];
 
 export function getGameModeInfo(mode: GameMode): GameModeCatalogItem {

@@ -95,7 +95,12 @@ export function GamePage({
     phase: GamePhase;
   }>({
     mode: initialMode,
-    phase: initialMode === 'letras' ? 'letras' : 'cifras',
+    phase:
+      initialMode === 'letras' ||
+      initialMode === 'la_llave' ||
+      initialMode === 'ultra_hard'
+        ? 'letras'
+        : 'cifras',
   });
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);

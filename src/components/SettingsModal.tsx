@@ -721,6 +721,12 @@ export function SettingsModal({
                   checked={settings.autoClearInvalidWord}
                   onChange={(v) => update('autoClearInvalidWord', v)}
                 />
+                <SettingToggleRow
+                  label="Letras Ultra Hard (tildes obligatorias)"
+                  description="Exige colocar la única tilde arrastrándola desde la esquina a una vocal si la palabra lleva tilde."
+                  checked={settings.ultraHardLetras}
+                  onChange={(v) => update('ultraHardLetras', v)}
+                />
               </div>
 
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
