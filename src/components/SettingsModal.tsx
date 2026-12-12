@@ -698,6 +698,12 @@ export function SettingsModal({
                   onChange={(v) => update('allowHintsWildcard', v)}
                 />
                 <SettingToggleRow
+                  label="Supercomodines de Plató (Congelar / Cambio / ×2)"
+                  description="Activa los 3 comodines especiales por partida: Congelar 8s, Cambiar ficha y Apuesta ×2."
+                  checked={settings.allowPowerUpsWildcard}
+                  onChange={(v) => update('allowPowerUpsWildcard', v)}
+                />
+                <SettingToggleRow
                   label="Transición rápida tras veredicto"
                   description="Reduce a la mitad la pausa tras mostrar Correcto / Incorrecto."
                   checked={settings.fastVerdictTransition}
@@ -988,7 +994,7 @@ export function SettingsModal({
                       { id: 'roundStart', label: 'Inicio de ronda' },
                       { id: 'verdictDrumroll', label: 'Redoble veredicto' },
                       { id: 'stageWhoosh', label: 'Barrido plató' },
-                      { id: 'climaxFlash', label: 'Flash 5s' },
+                      { id: 'climaxFlash', label: 'Clímax 4s' },
                       { id: 'tick', label: 'Reloj mecánico' },
                       { id: 'reveal', label: 'Revelar' },
                       { id: 'error', label: 'Buzzer error' },
@@ -1207,13 +1213,13 @@ export function SettingsModal({
                   onChange={(v) => update('floatingSpotlightEffects', v)}
                 />
                 <SettingToggleRow
-                  label="Clímax sobresaturado últimos 5s (+ rampa 3s)"
-                  description="Pre-carga saturación 3s antes, lanza un flash breve a los 5s y exagera el tramo final."
+                  label="Clímax exponencial final (4s Cifras / 5s Letras)"
+                  description="Prepara la tensión 3s antes y aumenta la exposición de forma exponencial durante los últimos 4s en Cifras y 5s en Letras."
                   checked={settings.climaxFlashFinal5sEnabled}
                   onChange={(v) => update('climaxFlashFinal5sEnabled', v)}
                 />
                 <SettingToggleRow
-                  label="Anuncios de simbolos, ruffini y utilidades"
+                  label="Anuncios de simbolos, ruffinilab y utilidades"
                   description="Muestra tarjetas promocionales rotativas (simbolos.pages.dev en Syne y el resto en fuentes variadas)."
                   checked={settings.showSimbolosAds}
                   onChange={(v) => update('showSimbolosAds', v)}

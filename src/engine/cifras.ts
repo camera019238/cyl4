@@ -51,11 +51,16 @@ export function createSeededRng(seedStr: string): () => number {
 }
 
 export function generateCifrasRound(
-  options: { largeCount?: number; expertRange?: boolean } = {},
+  options: {
+    largeCount?: number;
+    expertRange?: boolean;
+    minTarget?: number;
+    maxTarget?: number;
+  } = {},
   rng: () => number = Math.random,
 ): { target: number; numbers: number[] } {
-  const minTarget = 101;
-  const maxTarget = options.expertRange ? 1999 : 999;
+  const minTarget = options.minTarget ?? 101;
+  const maxTarget = options.maxTarget ?? (options.expertRange ? 1999 : 999);
   const target = Math.floor(rng() * (maxTarget - minTarget + 1)) + minTarget;
 
   const bigs = [...LARGE_NUMBERS];

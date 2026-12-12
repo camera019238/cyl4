@@ -42,6 +42,7 @@ interface GamePageProps {
   onClearPendingPuzzle: () => void;
   onSavePuzzle: (puzzle: SavedPuzzle) => void;
   onRecordSurvivalBest: (roundsCleared: number) => void;
+  onRecordBombaBest?: (score: number) => void;
   onRecordDueloFinalWin: (won: boolean) => void;
   onRecordRound: (entry: RoundHistoryEntry) => void;
   onRecordMatchEnd: (outcome: 'win' | 'loss' | 'draw' | 'solo') => void;
@@ -79,6 +80,7 @@ export function GamePage({
   onClearPendingPuzzle,
   onSavePuzzle,
   onRecordSurvivalBest,
+  onRecordBombaBest,
   onRecordDueloFinalWin,
   onRecordRound,
   onRecordMatchEnd,
@@ -219,7 +221,7 @@ export function GamePage({
           transition: { duration: 0.42, ease: [0.4, 0, 0.2, 1] },
         },
       }}
-      className={`relative min-h-screen flex flex-col bg-[#050A14] overflow-hidden studio-theme-${settings.studioTheme}`}
+      className={`relative h-[100dvh] flex flex-col bg-[#050A14] overflow-hidden studio-theme-${settings.studioTheme}`}
     >
       {/* Over-decorated studio backdrop: perspective floor grid + sweeping overhead spotlight cones */}
       <div
@@ -405,14 +407,17 @@ export function GamePage({
                   </span>
                   {(stageInfo.mode === 'blitz' ||
                     stageInfo.mode === 'duelo_final' ||
-                    stageInfo.mode === 'ronda_final') && (
+                    stageInfo.mode === 'ronda_final' ||
+                    stageInfo.mode === 'bomba_tiempo') && (
                     <span className="font-mono text-[11px] text-amber-300">
                       Fijo (
                       {stageInfo.mode === 'blitz'
                         ? '30s'
                         : stageInfo.mode === 'duelo_final'
                           ? '35s'
-                          : '45s'}
+                          : stageInfo.mode === 'bomba_tiempo'
+                            ? 'Bomba'
+                            : '45s'}
                       )
                     </span>
                   )}
@@ -420,7 +425,8 @@ export function GamePage({
 
                 {stageInfo.mode !== 'blitz' &&
                   stageInfo.mode !== 'duelo_final' &&
-                  stageInfo.mode !== 'ronda_final' && (
+                  stageInfo.mode !== 'ronda_final' &&
+                  stageInfo.mode !== 'bomba_tiempo' && (
                     <div className="grid grid-cols-6 gap-1 bg-slate-950/85 p-1 rounded-xl border border-slate-800">
                       {TIME_PRESETS.map((tp) => (
                         <button
@@ -589,7 +595,7 @@ export function GamePage({
       </AnimatePresence>
 
       {/* Main Dedicated Fullscreen Game Stage */}
-      <main className="relative z-10 flex-1 px-3 sm:px-6 pt-16 min-[1320px]:pt-7 pb-7">
+      <main className="relative z-10 flex-1 min-h-0 flex flex-col px-2.5 sm:px-5 py-2 sm:py-3 overflow-hidden">
         <GameArena
           initialMode={initialMode}
           onSwitchMode={onSwitchMode}
@@ -600,6 +606,7 @@ export function GamePage({
           onClearPendingPuzzle={onClearPendingPuzzle}
           onSavePuzzle={onSavePuzzle}
           onRecordSurvivalBest={onRecordSurvivalBest}
+          onRecordBombaBest={onRecordBombaBest}
           onRecordDueloFinalWin={onRecordDueloFinalWin}
           onRecordRound={onRecordRound}
           onRecordMatchEnd={onRecordMatchEnd}

@@ -2,6 +2,8 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
+  Cloud,
+  CloudAlert,
   KeyRound,
   LogOut,
   Mail,
@@ -23,6 +25,7 @@ import appIconImg from '../assets/images/cifras_letras_icon_1796241510090.jpg';
 interface AuthPanelProps {
   onSuccess?: () => void;
   onClose?: () => void;
+  onSyncNow?: () => Promise<void> | void;
   title?: string;
   subtitle?: string;
 }
@@ -53,13 +56,18 @@ const AVATAR_COLOR_OPTIONS: {
 export function AuthPanel({
   onSuccess,
   onClose,
+  onSyncNow,
   title = 'Cifras y Letras: Plató v4',
-  subtitle = 'Inicia sesión con tu Cuenta de Google, entra al instante con un apodo o regístrate verificando tu correo.',
+  subtitle = 'Inicia sesión con Google o con tu correo para guardar tus récords, ajustes y preferencias en Firebase.',
 }: AuthPanelProps) {
   const {
     user,
     profile,
     isVerified,
+    firebaseUid,
+    cloudSyncStatus,
+    lastCloudSyncAt,
+    cloudSyncError,
     pendingEmailVerification,
     signInQuick,
     signInWithEmail,
@@ -73,7 +81,7 @@ export function AuthPanel({
     updateAvatarColor,
   } = useAuth();
 
-  const [mode, setMode] = useState<'quick' | 'login' | 'register'>('quick');
+  const [mode, setMode] = useState<'quick' | 'login' | 'register'>('login');
   const [quickName, setQuickName] = useState('');
   const [quickColor, setQuickColor] = useState<AvatarColor>('cyan');
   const [displayName, setDisplayName] = useState('');
@@ -316,6 +324,63 @@ export function AuthPanel({
           </div>
         )}
 
+        <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2.5">
+          {firebaseUid ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {cloudSyncStatus === 'error' ? (
+                  <CloudAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                ) : (
+                  <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-200 truncate">
+                    {cloudSyncStatus === 'syncing'
+                      ? 'Sincronizando con Firebase…'
+                      : cloudSyncStatus === 'error'
+                        ? 'Error al sincronizar en Firebase'
+                        : 'Récords y ajustes guardados en Firebase'}
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {cloudSyncError
+                      ? cloudSyncError
+                      : lastCloudSyncAt
+                        ? `Última copia: ${new Date(lastCloudSyncAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                        : 'Sincronización automática activa'}
+                  </div>
+                </div>
+              </div>
+              {onSyncNow && (
+                <button
+                  type="button"
+                  disabled={cloudSyncStatus === 'syncing' || busy}
+                  onClick={async () => {
+                    soundEngine.play('tick');
+                    setBusy(true);
+                    try {
+                      await onSyncNow();
+                      soundEngine.play('exact');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  <span>Sincronizar ahora</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-start gap-2 text-xs text-amber-200/90 leading-relaxed">
+              <CloudAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Modo invitado: tus récords y ajustes se guardan solo en este dispositivo. Inicia sesión con Google o correo electrónico para sincronizarlos en Firebase.
+              </span>
+            </div>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={() => {
@@ -474,21 +539,6 @@ export function AuthPanel({
         <button
           type="button"
           onClick={() => {
-            setMode('quick');
-            setError(null);
-            setInfoMsg(null);
-          }}
-          className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-            mode === 'quick'
-              ? 'bg-emerald-400 text-slate-950'
-              : 'text-slate-300 hover:text-white'
-          }`}
-        >
-          Acceso 1 Clic
-        </button>
-        <button
-          type="button"
-          onClick={() => {
             setMode('login');
             setError(null);
             setInfoMsg(null);
@@ -514,7 +564,22 @@ export function AuthPanel({
               : 'text-slate-300 hover:text-white'
           }`}
         >
-          Registrarse
+          Crear cuenta
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMode('quick');
+            setError(null);
+            setInfoMsg(null);
+          }}
+          className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+            mode === 'quick'
+              ? 'bg-emerald-400 text-slate-950'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          Invitado
         </button>
       </div>
 
@@ -751,9 +816,11 @@ export function AuthPanel({
 export function AuthModal({
   open,
   onClose,
+  onSyncNow,
 }: {
   open: boolean;
   onClose: () => void;
+  onSyncNow?: () => Promise<void> | void;
 }) {
   return (
     <AnimatePresence>
@@ -776,7 +843,7 @@ export function AuthModal({
             transition={{ type: 'spring', stiffness: 320, damping: 24 }}
             className="relative z-10 w-full max-w-md rounded-3xl bg-[#0F1B33] border border-cyan-500/40 shadow-2xl p-6"
           >
-            <AuthPanel onClose={onClose} onSuccess={onClose} />
+            <AuthPanel onClose={onClose} onSuccess={onClose} onSyncNow={onSyncNow} />
           </motion.div>
         </div>
       )}

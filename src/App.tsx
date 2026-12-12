@@ -11,6 +11,7 @@ import {
   Gamepad2,
   Globe,
   LogIn,
+  Search,
   Settings,
   Users,
   Volume2,
@@ -33,13 +34,19 @@ import { SimbolosPromoBanner } from './components/SimbolosPromoBanner';
 import { StatsView } from './components/StatsView';
 import { StudioLobbyPortal } from './components/StudioLobbyPortal';
 import { useAuth } from './contexts/AuthContext';
+import {
+  mergeCloudAndLocalStats,
+  mergeCloudPreferencesIntoSettings,
+} from './engine/cloudSync';
 import { exportCloudflarePagesZip } from './engine/cloudflareExport';
 import { dictionaryEngine, type DictionaryStats } from './engine/dictionary';
+import { GAME_MODES_CATALOG } from './engine/modes';
 import { soundEngine } from './engine/sound';
 import {
   type AchievementDef,
   type AppSettings,
   type ChallengeStats,
+  claimDailyStudioMission,
   type DailyRecord,
   DEFAULT_SETTINGS,
   type GameMode,
@@ -137,7 +144,19 @@ function exitBrowserFullscreen(): void {
 }
 
 export default function App() {
-  const { user, profile, isVerified, syncStatsToCloud } = useAuth();
+  const {
+    user,
+    profile,
+    isVerified,
+    firebaseUid,
+    cloudSyncStatus,
+    cloudHydrationData,
+    syncStatsToCloud,
+    syncPreferencesToCloud,
+    syncRecordsToCloud,
+    resetCloudData,
+    forceSyncNow,
+  } = useAuth();
   const [initialInvitePin] = useState<string>(() => getInitialInvitePin());
   const [activeTab, setActiveTab] = useState<NavTabId>(() =>
     getInitialInvitePin() ? 'multijugador' : 'plato',
@@ -155,9 +174,10 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
+  const [quickLauncherOpen, setQuickLauncherOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
   const [fpsValue, setFpsValue] = useState(60);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [pwaBannerDismissed, setPwaBannerDismissed] = useState(false);
   const { isInstalled } = usePWAInstall();
   const [achievementToast, setAchievementToast] =
     useState<AchievementDef | null>(null);
@@ -171,6 +191,14 @@ export default function App() {
   const [lockedHostedRoomPin, setLockedHostedRoomPin] = useState<string | null>(
     null,
   );
+
+  const hydratedCloudKeyRef = useRef<string | null>(null);
+  const lastSyncedSettingsJsonRef = useRef<string>('');
+  const lastSyncedStatsJsonRef = useRef<string>('');
+  const latestSettingsRef = useRef(settings);
+  const latestStatsRef = useRef(stats);
+  latestSettingsRef.current = settings;
+  latestStatsRef.current = stats;
 
   useEffect(() => {
     if (!lockedHostedRoomPin) return;
@@ -199,8 +227,103 @@ export default function App() {
     saveSettings({ ...settings, soundEnabled: true });
   }, [settings, showIntro]);
 
+  // Hydrate preferences & records from Firestore on Google / Email sign-in
   useEffect(() => {
-    const handleDevShortcut = (e: KeyboardEvent) => {
+    if (!firebaseUid || !cloudHydrationData || cloudHydrationData.uid !== firebaseUid) {
+      if (!firebaseUid) {
+        hydratedCloudKeyRef.current = null;
+        lastSyncedSettingsJsonRef.current = '';
+        lastSyncedStatsJsonRef.current = '';
+      }
+      return;
+    }
+
+    const hydrationKey = `${cloudHydrationData.uid}:${cloudHydrationData.seq}`;
+    if (hydratedCloudKeyRef.current === hydrationKey) return;
+    hydratedCloudKeyRef.current = hydrationKey;
+
+    const currentLocalSettings = latestSettingsRef.current;
+    if (cloudHydrationData.preferences) {
+      const mergedSettings = mergeCloudPreferencesIntoSettings(
+        currentLocalSettings,
+        cloudHydrationData.preferences,
+      );
+      lastSyncedSettingsJsonRef.current = JSON.stringify(mergedSettings);
+      saveSettings(mergedSettings);
+      setSettings(mergedSettings);
+    } else {
+      lastSyncedSettingsJsonRef.current = JSON.stringify(currentLocalSettings);
+      void syncPreferencesToCloud(
+        currentLocalSettings,
+        cloudHydrationData.avatarColor,
+      );
+    }
+
+    const currentLocalStats = latestStatsRef.current;
+    if (cloudHydrationData.records) {
+      const mergedStats = mergeCloudAndLocalStats(
+        currentLocalStats,
+        cloudHydrationData.records,
+      );
+      lastSyncedStatsJsonRef.current = JSON.stringify(mergedStats);
+      saveStats(mergedStats);
+      setStats(mergedStats);
+      if (
+        mergedStats.totalPoints > Number(cloudHydrationData.records.totalPoints ?? 0) ||
+        mergedStats.roundsPlayed > Number(cloudHydrationData.records.roundsPlayed ?? 0) ||
+        mergedStats.savedPuzzles.length >
+          (Array.isArray(cloudHydrationData.records.savedPuzzles)
+            ? cloudHydrationData.records.savedPuzzles.length
+            : 0)
+      ) {
+        void syncRecordsToCloud(mergedStats);
+      }
+    } else {
+      lastSyncedStatsJsonRef.current = JSON.stringify(currentLocalStats);
+      void syncRecordsToCloud(currentLocalStats);
+    }
+  }, [
+    firebaseUid,
+    cloudHydrationData,
+    syncPreferencesToCloud,
+    syncRecordsToCloud,
+  ]);
+
+  // Debounced cloud sync for settings/preferences (>= 1.5s, skips no-op writes)
+  useEffect(() => {
+    if (!firebaseUid || !hydratedCloudKeyRef.current?.startsWith(`${firebaseUid}:`)) {
+      return;
+    }
+    const serialized = JSON.stringify(settings);
+    if (serialized === lastSyncedSettingsJsonRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastSyncedSettingsJsonRef.current = serialized;
+      void syncPreferencesToCloud(settings);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [firebaseUid, settings, syncPreferencesToCloud]);
+
+  // Debounced cloud sync for records/stats (>= 1.5s, skips no-op writes)
+  useEffect(() => {
+    if (!firebaseUid || !hydratedCloudKeyRef.current?.startsWith(`${firebaseUid}:`)) {
+      return;
+    }
+    const serialized = JSON.stringify(stats);
+    if (serialized === lastSyncedStatsJsonRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastSyncedStatsJsonRef.current = serialized;
+      void syncRecordsToCloud(stats);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [firebaseUid, stats, syncRecordsToCloud]);
+
+  useEffect(() => {
+    const handleShortcuts = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickLauncherOpen((prev) => !prev);
+        return;
+      }
       if (!settings.devToolsEnabled) return;
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -211,8 +334,8 @@ export default function App() {
         setDevToolsOpen((prev) => !prev);
       }
     };
-    window.addEventListener('keydown', handleDevShortcut);
-    return () => window.removeEventListener('keydown', handleDevShortcut);
+    window.addEventListener('keydown', handleShortcuts);
+    return () => window.removeEventListener('keydown', handleShortcuts);
   }, [settings.devToolsEnabled]);
 
   useEffect(() => {
@@ -369,6 +492,7 @@ export default function App() {
       setStats((prev) => {
         const res = recordRoundInStats(prev, entry);
         showAchievementToast(res.newlyUnlocked);
+        lastSyncedStatsJsonRef.current = JSON.stringify(res.stats);
         void syncStatsToCloud(res.stats);
         return res.stats;
       });
@@ -451,6 +575,35 @@ export default function App() {
     [showAchievementToast],
   );
 
+  const handleRecordBombaBest = useCallback(
+    (score: number) => {
+      setStats((prev) => {
+        const { updated, newlyUnlocked } = evaluateAchievements({
+          ...prev,
+          bombaBestScore: Math.max(prev.bombaBestScore, score),
+        });
+        saveStats(updated);
+        showAchievementToast(newlyUnlocked);
+        return updated;
+      });
+    },
+    [showAchievementToast],
+  );
+
+  const handleClaimMission = useCallback(
+    (missionId: string) => {
+      setStats((prev) => {
+        const res = claimDailyStudioMission(prev, missionId);
+        if (res.reward > 0) {
+          soundEngine.play('exact');
+          showAchievementToast(res.newlyUnlocked);
+        }
+        return res.stats;
+      });
+    },
+    [showAchievementToast],
+  );
+
   const handleRecordDueloFinalWin = useCallback(
     (won: boolean) => {
       if (!won) return;
@@ -510,7 +663,7 @@ export default function App() {
     settings.reducedMotion || isEcoMode ? 'sutil' : settings.animationJuiceLevel;
 
   const rootVisualClasses = [
-    'min-h-screen flex flex-col bg-[#070D19] text-slate-100 studio-backdrop overflow-x-hidden',
+    'h-[100dvh] overflow-hidden flex flex-col bg-[#070D19] text-slate-100 studio-backdrop',
     `studio-theme-${settings.studioTheme}`,
     `font-theme-${settings.fontTheme}`,
     `juice-level-${effectiveJuice}`,
@@ -572,7 +725,7 @@ export default function App() {
                 transition: { staggerChildren: 0.045, staggerDirection: -1 },
               },
             }}
-            className="min-h-screen flex flex-col"
+            className="h-[100dvh] overflow-hidden flex flex-col"
           >
             <motion.header
               initial={{ y: -76, opacity: 0 }}
@@ -588,7 +741,7 @@ export default function App() {
                 filter: 'blur(6px)',
                 transition: { duration: 0.36, ease: [0.4, 0, 0.2, 1] },
               }}
-              className="sticky top-0 z-30 h-16 bg-[#070D19]/90 backdrop-blur-md border-b border-slate-800/90 px-4"
+              className="shrink-0 z-30 h-14 bg-[#070D19]/90 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-4"
             >
               <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-4">
                 <motion.div
@@ -696,7 +849,7 @@ export default function App() {
                   }}
                   className="flex items-center gap-2 shrink-0"
                 >
-                  {pwaBannerDismissed && !lockedHostedRoomPin && (
+                  {!isInstalled && !lockedHostedRoomPin && (
                     <PWAInstallButton compact />
                   )}
                   {!lockedHostedRoomPin && (
@@ -715,6 +868,26 @@ export default function App() {
                       <ArrowUpRight className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                     </motion.a>
                   )}
+                  {!lockedHostedRoomPin && (
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.05 }}
+                      whileTap={{ scale: 0.94 }}
+                      onClick={() => {
+                        soundEngine.play('tick');
+                        setQuickQuery('');
+                        setQuickLauncherOpen(true);
+                      }}
+                      className="hidden sm:inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold whitespace-nowrap transition-colors cursor-pointer"
+                      title="Buscador rápido de modos y secciones (Ctrl+K)"
+                    >
+                      <Search className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      <span className="hidden xl:inline">Ir rápido</span>
+                      <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">
+                        ⌘K
+                      </kbd>
+                    </motion.button>
+                  )}
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.04 }}
@@ -730,7 +903,9 @@ export default function App() {
                     }`}
                     title={
                       user && isVerified
-                        ? 'Tu cuenta del plató'
+                        ? firebaseUid
+                          ? 'Cuenta sincronizada en Firebase'
+                          : 'Cuenta local de invitado'
                         : 'Iniciar sesión con Google o correo electrónico'
                     }
                   >
@@ -753,6 +928,17 @@ export default function App() {
                         <span className="hidden sm:inline max-w-[110px] truncate">
                           {profile?.displayName || user.displayName || 'Mi cuenta'}
                         </span>
+                        {firebaseUid && (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              cloudSyncStatus === 'syncing'
+                                ? 'bg-amber-300 animate-pulse'
+                                : cloudSyncStatus === 'error'
+                                  ? 'bg-rose-400'
+                                  : 'bg-emerald-400'
+                            }`}
+                          />
+                        )}
                       </>
                     ) : (
                       <>
@@ -802,42 +988,7 @@ export default function App() {
               </div>
             </motion.header>
 
-            {!isInstalled && !pwaBannerDismissed && !settings.compactHeader && (
-              <motion.div
-                initial={{ opacity: 0, y: -16 }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                  transition: { type: 'spring', stiffness: 260, damping: 22, delay: 0.22 },
-                }}
-                exit={{
-                  opacity: 0,
-                  y: -24,
-                  scale: 0.95,
-                  transition: { duration: 0.26 },
-                }}
-                className="bg-[#0F1B33] border-b border-cyan-500/30 px-4 py-2.5"
-              >
-                <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm font-medium text-slate-200">
-                    Instálalo, fíjalo y recárgalo.
-                  </p>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <PWAInstallButton alwaysShow label="Instalar como PWA" />
-                    <button
-                      type="button"
-                      onClick={() => setPwaBannerDismissed(true)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-                      aria-label="Ocultar aviso"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            <main className="flex-1 px-3 sm:px-6 py-5 pb-24 md:pb-8">
+            <main className="flex-1 min-h-0 flex flex-col px-3 sm:px-5 py-2 sm:py-3 pb-16 md:pb-3 overflow-hidden">
               <AnimatePresence mode="wait">
                 {activeTab === 'plato' && (
                   <motion.div
@@ -852,6 +1003,7 @@ export default function App() {
                       transition: { duration: 0.34 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 24 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
                     <StudioLobbyPortal
                       stats={stats}
@@ -882,6 +1034,7 @@ export default function App() {
                       transition: { duration: 0.28 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
                     <MultiplayerArena
                       stats={stats}
@@ -906,6 +1059,7 @@ export default function App() {
                       transition: { duration: 0.28 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
                     <DailyChallengeView
                       dictStats={dictStats}
@@ -926,6 +1080,7 @@ export default function App() {
                       transition: { duration: 0.28 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
                     <ChallengesHub
                       dictStats={dictStats}
@@ -946,8 +1101,12 @@ export default function App() {
                       transition: { duration: 0.28 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
-                    <DictionaryLab dictStats={dictStats} />
+                    <DictionaryLab
+                      dictStats={dictStats}
+                      onPlayCustomPuzzle={handleReplayPuzzle}
+                    />
                   </motion.div>
                 )}
                 {activeTab === 'estadisticas' && (
@@ -962,18 +1121,25 @@ export default function App() {
                       transition: { duration: 0.28 },
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                    className="flex-1 min-h-0 flex flex-col"
                   >
                     <StatsView
                       stats={stats}
-                      onUpdateStats={setStats}
+                      onUpdateStats={(next) => {
+                        saveStats(next);
+                        setStats(next);
+                        lastSyncedStatsJsonRef.current = JSON.stringify(next);
+                        void syncRecordsToCloud(next);
+                      }}
                       onReplayPuzzle={handleReplayPuzzle}
                       onDeleteSavedPuzzle={handleDeleteSavedPuzzle}
+                      onClaimMission={handleClaimMission}
                     />
                   </motion.div>
                 )}
               </AnimatePresence>
               {settings.showSimbolosAds && !lockedHostedRoomPin && (
-                <div className="max-w-5xl mx-auto mt-6">
+                <div className="max-w-5xl w-full mx-auto mt-2 shrink-0">
                   <SimbolosPromoBanner
                     compact
                     variant={
@@ -1010,7 +1176,7 @@ export default function App() {
                 aria-label="Navegación móvil"
                 className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#070D19]/95 backdrop-blur-md border-t border-slate-800 pb-safe"
               >
-                <div className="grid grid-cols-6 h-16">
+                <div className="grid grid-cols-6 h-14">
                   {NAV_TABS.map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeTab === tab.id;
@@ -1080,6 +1246,7 @@ export default function App() {
             onClearPendingPuzzle={() => setPendingPuzzle(null)}
             onSavePuzzle={handleSavePuzzle}
             onRecordSurvivalBest={handleRecordSurvivalBest}
+            onRecordBombaBest={handleRecordBombaBest}
             onRecordDueloFinalWin={handleRecordDueloFinalWin}
             onRecordRound={handleRecordRound}
             onRecordMatchEnd={handleRecordMatchEnd}
@@ -1151,39 +1318,52 @@ export default function App() {
             onResetDictionary={handleResetDictionary}
             onResetSettings={() => {
               soundEngine.play('undo');
-              setSettings({ ...DEFAULT_SETTINGS });
+              const fresh = { ...DEFAULT_SETTINGS };
+              lastSyncedSettingsJsonRef.current = JSON.stringify(fresh);
+              setSettings(fresh);
+              void syncPreferencesToCloud(fresh);
             }}
             onResetStats={() => {
               soundEngine.play('undo');
-              setStats(resetPlayerStats());
+              const fresh = resetPlayerStats();
+              lastSyncedStatsJsonRef.current = JSON.stringify(fresh);
+              setStats(fresh);
+              void resetCloudData(latestSettingsRef.current, fresh);
             }}
             onImportBackup={(raw) => {
               if (raw.settings && typeof raw.settings === 'object') {
                 const imported = raw.settings;
-                setSettings((prev) => ({
-                  ...prev,
-                  ...imported,
-                  cifrasTimeLimit:
-                    typeof imported.cifrasTimeLimit === 'number'
-                      ? imported.cifrasTimeLimit
-                      : typeof imported.timeLimit === 'number' &&
-                          imported.timeLimit !== 30 &&
-                          imported.timeLimit !== 45
-                        ? imported.timeLimit
-                        : prev.cifrasTimeLimit,
-                  letrasTimeLimit:
-                    typeof imported.letrasTimeLimit === 'number'
-                      ? imported.letrasTimeLimit
-                      : typeof imported.timeLimit === 'number' &&
-                          imported.timeLimit !== 30 &&
-                          imported.timeLimit !== 45
-                        ? imported.timeLimit
-                        : prev.letrasTimeLimit,
-                }));
+                setSettings((prev) => {
+                  const nextSettings: AppSettings = {
+                    ...prev,
+                    ...imported,
+                    cifrasTimeLimit:
+                      typeof imported.cifrasTimeLimit === 'number'
+                        ? imported.cifrasTimeLimit
+                        : typeof imported.timeLimit === 'number' &&
+                            imported.timeLimit !== 30 &&
+                            imported.timeLimit !== 45
+                          ? imported.timeLimit
+                          : prev.cifrasTimeLimit,
+                    letrasTimeLimit:
+                      typeof imported.letrasTimeLimit === 'number'
+                        ? imported.letrasTimeLimit
+                        : typeof imported.timeLimit === 'number' &&
+                            imported.timeLimit !== 30 &&
+                            imported.timeLimit !== 45
+                          ? imported.timeLimit
+                          : prev.letrasTimeLimit,
+                  };
+                  lastSyncedSettingsJsonRef.current = JSON.stringify(nextSettings);
+                  void syncPreferencesToCloud(nextSettings);
+                  return nextSettings;
+                });
               }
               const restored = normalizeImportedStats(raw.stats);
               if (restored) {
+                lastSyncedStatsJsonRef.current = JSON.stringify(restored);
                 setStats(restored);
+                void syncRecordsToCloud(restored);
                 return true;
               }
               return false;
@@ -1199,7 +1379,130 @@ export default function App() {
           <AuthModal
             open={authModalOpen}
             onClose={() => setAuthModalOpen(false)}
+            onSyncNow={() => forceSyncNow(settings, stats)}
           />
+
+          <AnimatePresence>
+            {quickLauncherOpen && (
+              <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 p-4">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setQuickLauncherOpen(false)}
+                  className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm"
+                />
+                <motion.div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Lanzador rápido del plató"
+                  initial={{ opacity: 0, y: -12, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -12, scale: 0.96 }}
+                  transition={{ type: 'spring', stiffness: 340, damping: 26 }}
+                  className="relative z-10 w-full max-w-lg rounded-2xl bg-[#0F1B33] border border-cyan-500/45 shadow-2xl overflow-hidden"
+                >
+                  <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-800">
+                    <Search className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={quickQuery}
+                      onChange={(e) => setQuickQuery(e.target.value)}
+                      placeholder="Buscar modo de juego o sección (ej. Ruleta, Bomba, Salas PIN)…"
+                      className="flex-1 bg-transparent outline-none text-sm text-white placeholder:text-slate-500 select-text"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setQuickLauncherOpen(false)}
+                      className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                      aria-label="Cerrar buscador"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+                    {NAV_TABS.filter((t) =>
+                      `${t.label} ${t.id}`
+                        .toLowerCase()
+                        .includes(quickQuery.trim().toLowerCase()),
+                    ).map((tab) => {
+                      const Icon = tab.icon;
+                      return (
+                        <button
+                          key={`ql-tab-${tab.id}`}
+                          type="button"
+                          onClick={() => {
+                            setQuickLauncherOpen(false);
+                            if (lockedHostedRoomPin && tab.id !== 'multijugador') {
+                              soundEngine.play('error');
+                              return;
+                            }
+                            soundEngine.play('tick');
+                            setActivePage('lobby');
+                            setActiveTab(tab.id);
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-slate-800/80 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Icon className="w-4 h-4 text-cyan-300 shrink-0" />
+                            <span className="text-sm font-bold text-white">
+                              {tab.label}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            Sección
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {GAME_MODES_CATALOG.filter((m) =>
+                      `${m.label} ${m.tag} ${m.desc}`
+                        .toLowerCase()
+                        .includes(quickQuery.trim().toLowerCase()),
+                    ).map((m) => {
+                      const Icon = m.icon;
+                      return (
+                        <button
+                          key={`ql-mode-${m.id}`}
+                          type="button"
+                          onClick={() => {
+                            setQuickLauncherOpen(false);
+                            if (lockedHostedRoomPin) {
+                              soundEngine.play('error');
+                              return;
+                            }
+                            if (activePage === 'game') {
+                              soundEngine.play('gong');
+                              setSelectedMode(m.id);
+                            } else {
+                              handleEnterGamePage(m.id);
+                            }
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-slate-800/80 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Icon className="w-4 h-4 text-amber-300 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-white truncate">
+                                {m.label}
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">
+                                {m.desc}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono text-amber-300 shrink-0">
+                            {m.tag}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
         </>
       )}
 

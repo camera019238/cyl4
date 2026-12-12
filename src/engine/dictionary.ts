@@ -1306,7 +1306,7 @@ export class SpanishDictionaryEngine {
     numVowels: number,
     rng: () => number = Math.random,
   ): string[] {
-    const safeVowels = Math.max(3, Math.min(6, numVowels));
+    const safeVowels = Math.max(3, Math.min(7, numVowels));
     const numConsonants = 10 - safeVowels;
     const poolWords = this.baseWordsList.filter(
       (w) => w.length >= 6 && w.length <= 10,

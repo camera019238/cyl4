@@ -17,17 +17,20 @@ import {
   DEFAULT_CHALLENGES,
   DEFAULT_STATS,
   exportHistoryCsv,
+  getDailyStudioMissions,
   getPlayerRank,
   type PlayerStats,
   type SavedPuzzle,
   saveStats,
 } from '../engine/storage';
+import { soundEngine } from '../engine/sound';
 
 interface StatsViewProps {
   stats: PlayerStats;
   onUpdateStats: (next: PlayerStats) => void;
   onReplayPuzzle?: (puzzle: SavedPuzzle) => void;
   onDeleteSavedPuzzle?: (puzzleId: string) => void;
+  onClaimMission?: (missionId: string) => void;
 }
 
 export function StatsView({
@@ -35,6 +38,7 @@ export function StatsView({
   onUpdateStats,
   onReplayPuzzle,
   onDeleteSavedPuzzle,
+  onClaimMission,
 }: StatsViewProps) {
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -72,8 +76,9 @@ export function StatsView({
           </div>
           <h2 className="text-2xl font-extrabold text-white">{rank.title}</h2>
           <div className="text-xs text-slate-400 font-mono tabular-nums">
-            Supervivencia récord: {stats.survivalBestRounds} rondas · Duelos
-            Finales ganados: {stats.dueloFinalWins}
+            Supervivencia récord: {stats.survivalBestRounds} rondas · Bomba
+            récord: {stats.bombaBestScore} pts · Duelos Finales ganados:{' '}
+            {stats.dueloFinalWins}
           </div>
         </div>
 
@@ -145,6 +150,87 @@ export function StatsView({
           </div>
         </div>
       </div>
+
+      {(() => {
+        const missions = getDailyStudioMissions(stats);
+        return (
+          <section className="bg-[#0F1B33] border border-amber-500/35 rounded-2xl p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <span>Misiones del Plató de Hoy</span>
+              </h3>
+              <span className="text-xs font-mono text-amber-300 tabular-nums">
+                {missions.filter((m) => m.completed).length} / {missions.length} completadas
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {missions.map((m) => {
+                const pct = Math.min(
+                  100,
+                  Math.round((m.progress / Math.max(1, m.target)) * 100),
+                );
+                return (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${
+                      m.claimed
+                        ? 'bg-emerald-950/25 border-emerald-500/40'
+                        : m.completed
+                          ? 'bg-amber-950/30 border-amber-400/55'
+                          : 'bg-slate-950/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-xs font-bold text-white">
+                        <span>{m.title}</span>
+                        <span className="font-mono text-amber-300">
+                          +{m.rewardPoints}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        {m.description}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-300 tabular-nums">
+                        <span>
+                          {m.progress} / {m.target}
+                        </span>
+                        <span>{pct}%</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            m.completed ? 'bg-emerald-400' : 'bg-cyan-400'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      {m.completed && !m.claimed && onClaimMission ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.play('missionDone');
+                            onClaimMission(m.id);
+                          }}
+                          className="w-full min-h-[34px] rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer"
+                        >
+                          Reclamar +{m.rewardPoints} pts
+                        </button>
+                      ) : (
+                        <div className="text-[11px] font-mono font-bold text-center text-emerald-300">
+                          {m.claimed ? 'Recompensada ✓' : 'En progreso'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="bg-[#0F1B33] border border-slate-700/60 rounded-2xl p-5 space-y-4">
@@ -334,6 +420,38 @@ export function StatsView({
               </div>
               <div className="text-[11px] font-sans text-slate-400">
                 Familia máx.
+              </div>
+            </div>
+            <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5">
+              <div className="text-lg font-extrabold text-amber-300">
+                {stats.challenges.feverBestCount}
+              </div>
+              <div className="text-[11px] font-sans text-slate-400">
+                Fiebre Atril
+              </div>
+            </div>
+            <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5">
+              <div className="text-lg font-extrabold text-emerald-300">
+                {stats.challenges.enigmaSolvedCount}
+              </div>
+              <div className="text-[11px] font-sans text-slate-400">
+                Wordle 5
+              </div>
+            </div>
+            <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5">
+              <div className="text-lg font-extrabold text-cyan-300">
+                {stats.challenges.chainBestLength}
+              </div>
+              <div className="text-[11px] font-sans text-slate-400">
+                Encadenadas
+              </div>
+            </div>
+            <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5">
+              <div className="text-lg font-extrabold text-rose-300">
+                {stats.challenges.equationBestStreak}
+              </div>
+              <div className="text-[11px] font-sans text-slate-400">
+                Ecuación
               </div>
             </div>
           </div>

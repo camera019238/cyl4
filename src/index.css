@@ -363,7 +363,7 @@
   transition-duration: 80ms !important;
 }
 
-/* Countdown buildup (8s -> 6s) and final 5s exaggerated climax */
+/* Countdown buildup (7s -> 5s) and final 4s exaggerated climax */
 @keyframes climaxHeartbeatSoft {
   0%, 100% {
     transform: scale(1);
@@ -410,35 +410,29 @@
 }
 
 .climax-buildup-1 {
-  filter: saturate(1.12) brightness(1.03);
-  transition: filter 0.45s ease;
+  transition: transform 0.45s ease;
 }
 
 .climax-buildup-2 {
-  filter: saturate(1.28) brightness(1.07);
   animation: climaxHeartbeatSoft 0.85s ease-in-out infinite;
-  transition: filter 0.45s ease;
 }
 
 .climax-buildup-3 {
-  filter: saturate(1.48) brightness(1.12) contrast(1.05);
   animation: climaxHeartbeatSoft 0.55s ease-in-out infinite;
-  transition: filter 0.35s ease;
 }
 
-.climax-final-5s {
-  filter: saturate(1.38) contrast(1.08);
+.climax-final-4s {
   animation: climaxExaggeratedPulse 0.46s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
 }
 
-.climax-final-5s .broadcast-card {
+.climax-final-4s .broadcast-card {
   animation: climaxBorderStrobe 0.48s ease-in-out infinite;
 }
 
-.climax-final-5s .game-tile:not(:disabled) {
+.climax-final-4s .game-tile:not(:disabled) {
   animation: climaxTileJitter 0.52s ease-in-out infinite;
 }
 
-.climax-final-5s .game-tile:nth-child(even):not(:disabled) {
+.climax-final-4s .game-tile:nth-child(even):not(:disabled) {
   animation-delay: 0.13s;
 }

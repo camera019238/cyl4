@@ -7,7 +7,9 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Coins,
   Copy,
+  Dices,
   Flame,
   Heart,
   KeyRound,
@@ -16,9 +18,12 @@ import {
   Loader2,
   Lock,
   Play,
+  RefreshCw,
   RotateCcw,
   Shuffle,
+  Snowflake,
   Sparkles,
+  TimerOff,
   Trophy,
   Undo2,
   Unlock,
@@ -75,6 +80,7 @@ interface GameArenaProps {
   onClearPendingPuzzle?: () => void;
   onSavePuzzle?: (puzzle: SavedPuzzle) => void;
   onRecordSurvivalBest?: (roundsCleared: number) => void;
+  onRecordBombaBest?: (score: number) => void;
   onRecordDueloFinalWin?: (won: boolean) => void;
   onRecordRound: (entry: RoundHistoryEntry) => void;
   onRecordMatchEnd: (outcome: 'win' | 'loss' | 'draw' | 'solo') => void;
@@ -144,6 +150,78 @@ const MODE_OPTIONS: { id: GameMode; label: string }[] = [
   { id: 'cifras', label: 'Sólo Cifras' },
   { id: 'letras', label: 'Sólo Letras' },
   { id: 'ultra_hard', label: 'Letras Ultra Hard' },
+  { id: 'ruleta_caos', label: 'Ruleta del Plató' },
+  { id: 'bomba_tiempo', label: 'Cuenta Atrás Letal' },
+  { id: 'cifras_extremas', label: 'Cifras Extremas' },
+];
+
+type ChaosModifierId =
+  | 'double_pts'
+  | 'turbo_20s'
+  | 'giant_target'
+  | 'seven_vowels'
+  | 'ultra_tilde'
+  | 'pleno_bonus'
+  | 'no_hints';
+
+interface ChaosModifier {
+  id: ChaosModifierId;
+  label: string;
+  badge: string;
+  desc: string;
+  phaseScope: 'both' | GamePhase;
+}
+
+const CHAOS_MODIFIERS: ChaosModifier[] = [
+  {
+    id: 'double_pts',
+    label: 'Foco Dorado ×2',
+    badge: '×2 PUNTOS',
+    desc: 'Toda puntuación positiva obtenida en esta ronda se multiplica por 2.',
+    phaseScope: 'both',
+  },
+  {
+    id: 'turbo_20s',
+    label: 'Reloj Turbo 20s',
+    badge: '20s +4 BONUS',
+    desc: 'Solo 20 segundos en el reloj, pero sumarás +4 puntos extra si puntúas.',
+    phaseScope: 'both',
+  },
+  {
+    id: 'giant_target',
+    label: 'Objetivo Gigante',
+    badge: '500–1999 +5',
+    desc: 'Objetivo entre 500 y 1.999; +5 puntos extra al puntuar en Cifras.',
+    phaseScope: 'cifras',
+  },
+  {
+    id: 'seven_vowels',
+    label: 'Lluvia de Vocales',
+    badge: '7 VOCALES',
+    desc: 'Atril especial con 7 vocales y 3 consonantes listo al instante.',
+    phaseScope: 'letras',
+  },
+  {
+    id: 'ultra_tilde',
+    label: 'Tilde Obligatoria',
+    badge: 'ULTRA HARD +3',
+    desc: 'Activa ortografía estricta de tildes en esta ronda (+3 pts extra al acertar).',
+    phaseScope: 'letras',
+  },
+  {
+    id: 'pleno_bonus',
+    label: 'Caza del Pleno',
+    badge: '+8 POR PLENO',
+    desc: 'Exacto en Cifras o palabra de 7+ letras otorga +8 puntos adicionales.',
+    phaseScope: 'both',
+  },
+  {
+    id: 'no_hints',
+    label: 'Sin Pistas (+5)',
+    badge: 'PURO +5',
+    desc: 'Sin pistas disponibles en esta ronda, pero +5 pts extra al puntuar.',
+    phaseScope: 'both',
+  },
 ];
 
 const ACCENTED_VOWELS: Record<string, string> = {
@@ -167,7 +245,11 @@ function resolvePhaseTimeLimit(
   settings: AppSettings,
   phase: GamePhase,
   mode: GameMode,
+  chaosMod?: ChaosModifier | null,
+  bombaPool?: number,
 ): number {
+  if (mode === 'ruleta_caos' && chaosMod?.id === 'turbo_20s') return 20;
+  if (mode === 'bomba_tiempo') return Math.max(1, bombaPool ?? 35);
   if (mode === 'blitz') return 30;
   if (mode === 'duelo_final') return 35;
   if (mode === 'ronda_final') return 45;
@@ -238,6 +320,7 @@ type RoundVerifyState =
       countdown: number;
       phrase: string;
       waitingApi: boolean;
+      emptyReason?: 'timeout' | 'manual';
     }
   | {
       kind: 'letras';
@@ -248,6 +331,7 @@ type RoundVerifyState =
       reason: string;
       apiError?: string;
       apiExtras?: { bestWords?: RackWordMatch[]; cpuPlay?: CpuLetrasPlay };
+      emptyReason?: 'timeout' | 'manual';
     }
   | {
       kind: 'cifras';
@@ -334,6 +418,7 @@ export function GameArena({
   onClearPendingPuzzle,
   onSavePuzzle,
   onRecordSurvivalBest,
+  onRecordBombaBest,
   onRecordDueloFinalWin,
   onRecordRound,
   onRecordMatchEnd,
@@ -354,6 +439,17 @@ export function GameArena({
   const [blitzStreak, setBlitzStreak] = useState(0);
   const [survivalLives, setSurvivalLives] = useState(3);
   const [survivalRoundsCleared, setSurvivalRoundsCleared] = useState(0);
+  const [bombaTimePool, setBombaTimePool] = useState(35);
+  const [lastBombaDelta, setLastBombaDelta] = useState<string | null>(null);
+  const [chaosModifier, setChaosModifier] = useState<ChaosModifier | null>(null);
+  const [rouletteSpinning, setRouletteSpinning] = useState(false);
+  const [roulettePreviewLabel, setRoulettePreviewLabel] = useState<string>('');
+  const [freezeUsed, setFreezeUsed] = useState(false);
+  const [swapUsed, setSwapUsed] = useState(false);
+  const [doubleBetUsed, setDoubleBetUsed] = useState(false);
+  const [freezeSecondsLeft, setFreezeSecondsLeft] = useState(0);
+  const [swapTileMode, setSwapTileMode] = useState(false);
+  const [doubleBetActive, setDoubleBetActive] = useState(false);
   const [llaveStatus, setLlaveStatus] = useState<'locked' | 'unlocked' | 'used'>('locked');
   const [llaveChallenge, setLlaveChallenge] = useState<LlaveWordChallenge | null>(null);
   const [llaveLoading, setLlaveLoading] = useState(false);
@@ -371,10 +467,20 @@ export function GameArena({
   const [p1PendingResult, setP1PendingResult] =
     useState<PendingDuelResult | null>(null);
 
-  const effectiveTimeLimit = resolvePhaseTimeLimit(settings, phase, mode);
+  const effectiveTimeLimit = resolvePhaseTimeLimit(
+    settings,
+    phase,
+    mode,
+    chaosModifier,
+    bombaTimePool,
+  );
   const [timeLeft, setTimeLeft] = useState(effectiveTimeLimit);
   const [maxTime, setMaxTime] = useState(effectiveTimeLimit);
   const [extraTimeUsed, setExtraTimeUsed] = useState(false);
+  const timeLeftRef = useRef(timeLeft);
+  useEffect(() => {
+    timeLeftRef.current = timeLeft;
+  }, [timeLeft]);
 
   useEffect(() => {
     onStageStateChange?.({ mode, phase });
@@ -425,9 +531,24 @@ export function GameArena({
     useState<RoundVerifyState | null>(null);
   const verifyAbortRef = useRef(0);
   const tildeDragMovedRef = useRef(false);
+  const outcomeCardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!outcome) return;
+    const t = window.setTimeout(() => {
+      outcomeCardRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [outcome]);
 
   const isUltraHardLetras =
-    phase === 'letras' && (mode === 'ultra_hard' || settings.ultraHardLetras);
+    phase === 'letras' &&
+    (mode === 'ultra_hard' ||
+      settings.ultraHardLetras ||
+      (mode === 'ruleta_caos' && chaosModifier?.id === 'ultra_tilde'));
 
   const isMultiRoundMatch =
     mode === 'partida' ||
@@ -503,7 +624,23 @@ export function GameArena({
   }, [effectiveTimeLimit, isRoundActive, awaitingVowels, duelCurtain]);
 
   useEffect(() => {
-    if (!isRoundActive || isPaused || duelCurtain || effectiveTimeLimit === 0)
+    if (freezeSecondsLeft <= 0 || !isRoundActive || isPaused || duelCurtain) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setFreezeSecondsLeft((s) => (s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [freezeSecondsLeft, isRoundActive, isPaused, duelCurtain]);
+
+  useEffect(() => {
+    if (
+      !isRoundActive ||
+      isPaused ||
+      duelCurtain ||
+      effectiveTimeLimit === 0 ||
+      freezeSecondsLeft > 0
+    )
       return;
     const id = window.setInterval(() => {
       setTimeLeft((prev) => {
@@ -535,6 +672,7 @@ export function GameArena({
     isPaused,
     duelCurtain,
     effectiveTimeLimit,
+    freezeSecondsLeft,
     settings.timerUrgencyThreshold,
     settings.tickAudioEnabled,
   ]);
@@ -546,8 +684,17 @@ export function GameArena({
       configuredDuration: effectiveTimeLimit,
       isRoundActive: isRoundActive && !duelCurtain,
       isPaused,
+      isFrozen: freezeSecondsLeft > 0,
     });
-  }, [phase, timeLeft, effectiveTimeLimit, isRoundActive, isPaused, duelCurtain]);
+  }, [
+    phase,
+    timeLeft,
+    effectiveTimeLimit,
+    isRoundActive,
+    isPaused,
+    duelCurtain,
+    freezeSecondsLeft,
+  ]);
 
   useEffect(() => {
     if (!tildeFeedback) return;
@@ -660,6 +807,10 @@ export function GameArena({
     setCopiedCode(false);
     setSavedPuzzleDone(false);
     setRevealOptimalSolution(false);
+    setFreezeSecondsLeft(0);
+    setSwapTileMode(false);
+    setDoubleBetActive(false);
+    setLastBombaDelta(null);
     setLlaveGuess('');
     setLlaveAttempts([]);
     setLlaveNotice(null);
@@ -694,12 +845,18 @@ export function GameArena({
       setBlitzStreak(0);
       setSurvivalLives(3);
       setSurvivalRoundsCleared(0);
+      setBombaTimePool(35);
+      setChaosModifier(null);
+      setRouletteSpinning(false);
+      setFreezeUsed(false);
+      setSwapUsed(false);
+      setDoubleBetUsed(false);
       setLlaveStatus('locked');
       setLlaveChallenge(null);
       setMatchFinished(false);
       setDuelTurn(1);
       setP1PendingResult(null);
-      resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, nextMode));
+      resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, nextMode, null, 35));
       onSwitchMode?.(nextMode);
     },
     [onSwitchMode, resetBoardVisuals, settings],
@@ -723,12 +880,18 @@ export function GameArena({
     setBlitzStreak(0);
     setSurvivalLives(3);
     setSurvivalRoundsCleared(0);
+    setBombaTimePool(35);
+    setChaosModifier(null);
+    setRouletteSpinning(false);
+    setFreezeUsed(false);
+    setSwapUsed(false);
+    setDoubleBetUsed(false);
     setLlaveStatus('locked');
     setLlaveChallenge(null);
     setMatchFinished(false);
     setDuelTurn(1);
     setP1PendingResult(null);
-    resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, initialMode));
+    resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, initialMode, null, 35));
   }, [
     initialMode,
     pendingPuzzle,
@@ -737,11 +900,21 @@ export function GameArena({
   ]);
 
   const dealCifrasTurn = useCallback(
-    (nums: number[], tgt: number, modeOverride?: GameMode) => {
+    (
+      nums: number[],
+      tgt: number,
+      modeOverride?: GameMode,
+      chaosOverride?: ChaosModifier | null,
+    ) => {
+      const activeMode = modeOverride ?? mode;
+      const activeChaos =
+        chaosOverride !== undefined ? chaosOverride : chaosModifier;
       const roundDuration = resolvePhaseTimeLimit(
         settings,
         'cifras',
-        modeOverride ?? mode,
+        activeMode,
+        activeChaos,
+        bombaTimePool,
       );
       setTargetNumber(tgt);
       setInitialNumbers(nums);
@@ -776,15 +949,24 @@ export function GameArena({
         settings.speechEnabled,
       );
     },
-    [mode, settings],
+    [bombaTimePool, chaosModifier, mode, settings],
   );
 
   const dealLetrasTurn = useCallback(
-    (letters: string[], modeOverride?: GameMode) => {
+    (
+      letters: string[],
+      modeOverride?: GameMode,
+      chaosOverride?: ChaosModifier | null,
+    ) => {
+      const activeMode = modeOverride ?? mode;
+      const activeChaos =
+        chaosOverride !== undefined ? chaosOverride : chaosModifier;
       const roundDuration = resolvePhaseTimeLimit(
         settings,
         'letras',
-        modeOverride ?? mode,
+        activeMode,
+        activeChaos,
+        bombaTimePool,
       );
       setLetrasTiles(
         letters.map((letter, idx) => ({
@@ -814,7 +996,7 @@ export function GameArena({
         settings.speechEnabled,
       );
     },
-    [mode, settings],
+    [bombaTimePool, chaosModifier, mode, settings],
   );
 
   useEffect(() => {
@@ -894,9 +1076,62 @@ export function GameArena({
     );
   }, [settings, usedLlaveWords]);
 
+  const dealPhaseTurn = useCallback(
+    (
+      targetPhase: GamePhase,
+      nextRoundNum: number,
+      chaosMod: ChaosModifier | null,
+    ) => {
+      if (targetPhase === 'cifras') {
+        const isExtreme = mode === 'cifras_extremas';
+        const isGiantMod = mode === 'ruleta_caos' && chaosMod?.id === 'giant_target';
+        const { target, numbers } = generateCifrasRound({
+          largeCount: isExtreme
+            ? Math.random() < 0.5
+              ? 3
+              : 4
+            : mode === 'gran_experto'
+              ? Math.max(
+                  2,
+                  settings.largeNumbersCount < 0
+                    ? 3
+                    : settings.largeNumbersCount,
+                )
+              : settings.largeNumbersCount,
+          expertRange:
+            settings.expertTargetRange ||
+            mode === 'gran_experto' ||
+            (mode === 'supervivencia' && nextRoundNum >= 4),
+          minTarget: isExtreme || isGiantMod ? 500 : undefined,
+          maxTarget: isExtreme ? 2999 : isGiantMod ? 1999 : undefined,
+        });
+        dealCifrasTurn(numbers, target, mode, chaosMod);
+      } else if (
+        mode === 'ruleta_caos' &&
+        chaosMod?.id === 'seven_vowels'
+      ) {
+        const letters = dictionaryEngine.generateLetrasRack(7);
+        dealLetrasTurn(letters, mode, chaosMod);
+      } else if (
+        settings.defaultVowelsCount >= 3 &&
+        settings.defaultVowelsCount <= 6
+      ) {
+        const letters = dictionaryEngine.generateLetrasRack(
+          settings.defaultVowelsCount,
+        );
+        dealLetrasTurn(letters, mode, chaosMod);
+      } else {
+        setAwaitingVowels(true);
+      }
+    },
+    [dealCifrasTurn, dealLetrasTurn, mode, settings],
+  );
+
   const startRound = () => {
+    if (rouletteSpinning) return;
     let nextRound = roundNum;
     let nextPhase: GamePhase = phase;
+    let nextBombaPool = bombaTimePool;
 
     if (matchFinished) {
       setP1Score(0);
@@ -904,6 +1139,12 @@ export function GameArena({
       setBlitzStreak(0);
       setSurvivalLives(3);
       setSurvivalRoundsCleared(0);
+      nextBombaPool = 35;
+      setBombaTimePool(35);
+      setChaosModifier(null);
+      setFreezeUsed(false);
+      setSwapUsed(false);
+      setDoubleBetUsed(false);
       setLlaveStatus('locked');
       setLlaveChallenge(null);
       setMatchFinished(false);
@@ -920,6 +1161,14 @@ export function GameArena({
         onRecordSurvivalBest?.(survivalRoundsCleared);
         onRecordMatchEnd('solo');
         soundEngine.play('defeat');
+        return;
+      }
+
+      if (mode === 'bomba_tiempo' && bombaTimePool <= 0) {
+        setMatchFinished(true);
+        onRecordBombaBest?.(p1Score);
+        onRecordMatchEnd('solo');
+        soundEngine.play(p1Score >= 40 ? 'victory' : 'defeat');
         return;
       }
 
@@ -945,7 +1194,13 @@ export function GameArena({
           soundEngine.play(p1Score >= 50 ? 'victory' : 'defeat');
         } else if (mode === 'la_llave') {
           onRecordMatchEnd('solo');
-          soundEngine.play(llaveStatus !== 'locked' ? 'victory' : p1Score > 0 ? 'win' : 'defeat');
+          soundEngine.play(
+            llaveStatus !== 'locked'
+              ? 'victory'
+              : p1Score > 0
+                ? 'win'
+                : 'defeat',
+          );
         } else {
           onRecordMatchEnd('solo');
           soundEngine.play(p1Score > 0 ? 'victory' : 'defeat');
@@ -956,7 +1211,9 @@ export function GameArena({
       if (
         isMultiRoundMatch ||
         mode === 'blitz' ||
-        mode === 'supervivencia'
+        mode === 'supervivencia' ||
+        mode === 'ruleta_caos' ||
+        mode === 'bomba_tiempo'
       ) {
         nextPhase = phase === 'cifras' ? 'letras' : 'cifras';
         setPhase(nextPhase);
@@ -966,42 +1223,47 @@ export function GameArena({
     soundEngine.play('gong');
     setDuelTurn(1);
     setP1PendingResult(null);
-    resetBoardVisuals(resolvePhaseTimeLimit(settings, nextPhase, mode));
+    resetBoardVisuals(
+      resolvePhaseTimeLimit(settings, nextPhase, mode, null, nextBombaPool),
+    );
 
     if (mode === 'la_llave' && nextRound === 1) {
       void loadLlaveEnigmaChallenge();
       return;
     }
 
-    if (nextPhase === 'cifras') {
-      const { target, numbers } = generateCifrasRound({
-        largeCount:
-          mode === 'gran_experto'
-            ? Math.max(2, settings.largeNumbersCount < 0 ? 3 : settings.largeNumbersCount)
-            : settings.largeNumbersCount,
-        expertRange:
-          settings.expertTargetRange ||
-          mode === 'gran_experto' ||
-          (mode === 'supervivencia' && nextRound >= 4),
-      });
-      dealCifrasTurn(numbers, target);
-    } else if (
-      settings.defaultVowelsCount >= 3 &&
-      settings.defaultVowelsCount <= 6
-    ) {
-      const letters = dictionaryEngine.generateLetrasRack(
-        settings.defaultVowelsCount,
+    if (mode === 'ruleta_caos') {
+      const pool = CHAOS_MODIFIERS.filter(
+        (m) => m.phaseScope === 'both' || m.phaseScope === nextPhase,
       );
-      dealLetrasTurn(letters);
-    } else {
-      setAwaitingVowels(true);
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+      setRouletteSpinning(true);
+      setChaosModifier(null);
+      let step = 0;
+      const spinInterval = window.setInterval(() => {
+        const preview = pool[step % pool.length];
+        setRoulettePreviewLabel(preview.label);
+        soundEngine.play('rouletteTick');
+        step += 1;
+        if (step >= 6) {
+          window.clearInterval(spinInterval);
+          setRouletteSpinning(false);
+          setChaosModifier(picked);
+          soundEngine.play('rouletteWin');
+          dealPhaseTurn(nextPhase, nextRound, picked);
+        }
+      }, 130);
+      return;
     }
+
+    setChaosModifier(null);
+    dealPhaseTurn(nextPhase, nextRound, null);
   };
 
   const handleChooseVowels = (numVowels: number) => {
     soundEngine.play('tile');
     const letters = dictionaryEngine.generateLetrasRack(numVowels);
-    dealLetrasTurn(letters);
+    dealLetrasTurn(letters, mode, chaosModifier);
   };
 
   const handleStartDuelTurn2 = () => {
@@ -1171,10 +1433,33 @@ export function GameArena({
   const handleSelectLetrasTile = useCallback(
     (tileId: string) => {
       if (!isRoundActive || isPaused || duelCurtain) return;
-      if (
-        !letrasTiles.find((t) => t.id === tileId && !t.used) ||
-        wordDraftIds.length >= 10
-      ) {
+      const targetTile = letrasTiles.find((t) => t.id === tileId && !t.used);
+      if (!targetTile) return;
+
+      if (swapTileMode && !swapUsed) {
+        const vowels = ['A', 'E', 'I', 'O', 'U', 'A', 'E'];
+        const consonants = ['R', 'S', 'T', 'L', 'N', 'C', 'D', 'M', 'P'];
+        const isVowel = vowels.includes(targetTile.letter);
+        const pool = (isVowel ? vowels : consonants).filter(
+          (ch) => ch !== targetTile.letter,
+        );
+        const nextChar = pool[Math.floor(Math.random() * pool.length)] ?? 'E';
+        soundEngine.play('shuffle');
+        setLetrasTiles((prev) =>
+          prev.map((t) =>
+            t.id === tileId
+              ? { ...t, letter: nextChar, id: `${t.id}_sw` }
+              : t,
+          ),
+        );
+        if (accentedTileId === tileId) setAccentedTileId(null);
+        setCachedRackMatches(null);
+        setSwapUsed(true);
+        setSwapTileMode(false);
+        return;
+      }
+
+      if (wordDraftIds.length >= 10) {
         return;
       }
       soundEngine.play('tile');
@@ -1183,8 +1468,45 @@ export function GameArena({
       );
       setWordDraftIds((prev) => [...prev, tileId]);
     },
-    [isRoundActive, isPaused, duelCurtain, letrasTiles, wordDraftIds.length],
+    [
+      isRoundActive,
+      isPaused,
+      duelCurtain,
+      letrasTiles,
+      swapTileMode,
+      swapUsed,
+      accentedTileId,
+      wordDraftIds.length,
+    ],
   );
+
+  const handleActivateFreeze = () => {
+    if (!isRoundActive || isPaused || duelCurtain || freezeUsed || effectiveTimeLimit === 0)
+      return;
+    soundEngine.play('freeze');
+    setFreezeUsed(true);
+    setFreezeSecondsLeft(8);
+  };
+
+  const handleActivateSwap = () => {
+    if (
+      !isRoundActive ||
+      isPaused ||
+      duelCurtain ||
+      swapUsed ||
+      phase !== 'letras'
+    )
+      return;
+    soundEngine.play('tick');
+    setSwapTileMode((prev) => !prev);
+  };
+
+  const handleActivateDoubleBet = () => {
+    if (!isRoundActive || isPaused || duelCurtain || doubleBetUsed) return;
+    soundEngine.play('betDouble');
+    setDoubleBetUsed(true);
+    setDoubleBetActive(true);
+  };
 
   const handleRemoveLastLetter = useCallback(() => {
     if (
@@ -1325,6 +1647,71 @@ export function GameArena({
         } else if (phase === 'letras' && basePoints >= 6) {
           pts = basePoints + 3;
           resolvedDetail = `${detailStr} (+3 bonus Experto)`;
+        }
+      } else if (mode === 'cifras_extremas' && phase === 'cifras' && pts > 0) {
+        const allOriginalUsed =
+          cifrasTiles.filter((t) => t.isOriginal && !t.used).length === 0;
+        if (allOriginalUsed) {
+          pts += 5;
+          resolvedDetail = `${resolvedDetail} · +5 (6 fichas usadas)`;
+        }
+      } else if (mode === 'ruleta_caos' && chaosModifier && pts > 0) {
+        if (chaosModifier.id === 'double_pts') {
+          pts = pts * 2;
+          resolvedDetail = `${resolvedDetail} · ×2 Ruleta`;
+        } else if (chaosModifier.id === 'turbo_20s') {
+          pts += 4;
+          resolvedDetail = `${resolvedDetail} · +4 Turbo`;
+        } else if (chaosModifier.id === 'giant_target') {
+          pts += 5;
+          resolvedDetail = `${resolvedDetail} · +5 Gigante`;
+        } else if (chaosModifier.id === 'ultra_tilde') {
+          pts += 3;
+          resolvedDetail = `${resolvedDetail} · +3 Tilde`;
+        } else if (
+          chaosModifier.id === 'pleno_bonus' &&
+          (isPerfect || (phase === 'letras' && basePoints >= 7))
+        ) {
+          pts += 8;
+          resolvedDetail = `${resolvedDetail} · +8 Pleno`;
+        } else if (chaosModifier.id === 'no_hints') {
+          pts += 5;
+          resolvedDetail = `${resolvedDetail} · +5 Sin Pistas`;
+        }
+      }
+
+      if (doubleBetActive) {
+        if (pts > 0) {
+          pts = pts * 2;
+          resolvedDetail = `${resolvedDetail} · Apuesta ×2`;
+        } else {
+          pts = 0;
+          resolvedDetail = `${resolvedDetail} · Apuesta ×2 fallida`;
+        }
+      }
+
+      if (mode === 'bomba_tiempo') {
+        const remainingClock = timeLeftRef.current;
+        const gainedSec =
+          isPerfect || (phase === 'letras' && basePoints >= 7)
+            ? 10
+            : pts > 0
+              ? 6
+              : 0;
+        const nextPool =
+          remainingClock <= 0 && pts <= 0
+            ? 0
+            : Math.max(0, remainingClock + gainedSec);
+        setBombaTimePool(nextPool);
+        setLastBombaDelta(
+          nextPool <= 0
+            ? '0s restantes (Bomba detonada)'
+            : gainedSec > 0
+              ? `+${gainedSec}s · Quedan ${nextPool}s`
+              : `Sin bonus · Quedan ${nextPool}s`,
+        );
+        if (nextPool <= 0) {
+          onRecordBombaBest?.(p1Score + pts);
         }
       }
 
@@ -1505,11 +1892,16 @@ export function GameArena({
       targetNumber,
       initialNumbers,
       letrasTiles,
+      cifrasTiles,
+      chaosModifier,
+      doubleBetActive,
+      p1Score,
       cachedRackMatches,
       p1PendingResult,
       settings.cpuDifficulty,
       settings.speechEnabled,
       settings.autoSaveNotebookExact,
+      onRecordBombaBest,
       onRecordRound,
       onSavePuzzle,
     ],
@@ -1730,6 +2122,116 @@ export function GameArena({
     ],
   );
 
+  const runEmptyLetrasVerification = useCallback(
+    async (rack: string[], fromTimeout: boolean) => {
+      const checkId = ++verifyAbortRef.current;
+      const emptyReason: 'timeout' | 'manual' = fromTimeout
+        ? 'timeout'
+        : 'manual';
+      const phrase = fromTimeout
+        ? '¡Tiempo agotado! Calculando las mejores palabras del atril…'
+        : 'Ronda cerrada sin palabra. Buscando las mejores opciones…';
+      const delaySecs = Math.max(0, Math.min(2, settings.geminiVerifyDelay));
+      const countdownSteps =
+        delaySecs > 0
+          ? Array.from({ length: delaySecs }, (_, idx) => delaySecs - idx)
+          : [];
+
+      const cpuDifficulty =
+        mode === 'duelo_final'
+          ? 'maestro'
+          : mode === 'duelo_cpu'
+            ? settings.cpuDifficulty
+            : undefined;
+
+      setVerifyState({
+        kind: 'letras',
+        status: 'countdown',
+        word: '-',
+        rack,
+        countdown: delaySecs,
+        phrase,
+        waitingApi: delaySecs === 0,
+        emptyReason,
+      });
+
+      const solvePromise = Promise.race([
+        solveRackViaApi(rack, cpuDifficulty),
+        new Promise<{ ok: false; error: string }>((resolve) =>
+          window.setTimeout(
+            () => resolve({ ok: false, error: 'Tiempo de espera agotado.' }),
+            4500,
+          ),
+        ),
+      ]);
+
+      for (const sec of countdownSteps) {
+        if (verifyAbortRef.current !== checkId) return;
+        soundEngine.play('tick');
+        setVerifyState({
+          kind: 'letras',
+          status: 'countdown',
+          word: '-',
+          rack,
+          countdown: sec,
+          phrase,
+          waitingApi: false,
+          emptyReason,
+        });
+        await new Promise((r) => window.setTimeout(r, 1000));
+      }
+
+      if (verifyAbortRef.current !== checkId) return;
+      setVerifyState({
+        kind: 'letras',
+        status: 'countdown',
+        word: '-',
+        rack,
+        countdown: 0,
+        phrase,
+        waitingApi: true,
+        emptyReason,
+      });
+
+      const res = await solvePromise;
+      if (verifyAbortRef.current !== checkId) return;
+
+      let bestWords: RackWordMatch[] = [];
+      let cpuPlay: CpuLetrasPlay | undefined;
+      if (res.ok) {
+        bestWords = res.bestWords;
+        cpuPlay = res.cpuPlay;
+      } else {
+        await dictionaryEngine.ensureLoaded();
+        bestWords = dictionaryEngine.findValidWordsForRack(rack, 10);
+        cpuPlay = cpuDifficulty
+          ? dictionaryEngine.pickCpuLetrasPlay(rack, cpuDifficulty)
+          : undefined;
+      }
+
+      if (verifyAbortRef.current !== checkId) return;
+
+      if (bestWords.length > 0) {
+        setCachedRackMatches(bestWords);
+      }
+
+      soundEngine.play('error');
+      setVerifyState({
+        kind: 'letras',
+        status: 'verdict',
+        word: '-',
+        rack,
+        valid: false,
+        reason: fromTimeout
+          ? 'Se agotó el tiempo sin que formaras ninguna palabra.'
+          : 'Cerraste la ronda sin formar ninguna palabra.',
+        apiExtras: { bestWords, cpuPlay },
+        emptyReason,
+      });
+    },
+    [mode, settings.cpuDifficulty, settings.geminiVerifyDelay],
+  );
+
   const handleUseLlaveSkipLevel = useCallback(async () => {
     if (
       mode !== 'la_llave' ||
@@ -1938,37 +2440,7 @@ export function GameArena({
 
       const rack = letrasTiles.map((t) => t.letter);
       if (wordDraft.length === 0) {
-        const cpuDifficulty =
-          mode === 'duelo_final'
-            ? 'maestro'
-            : mode === 'duelo_cpu'
-              ? settings.cpuDifficulty
-              : undefined;
-        void (async () => {
-          const res = await solveRackViaApi(rack, cpuDifficulty);
-          if (res.ok) {
-            commitRef.current(
-              '-',
-              0,
-              'No formaste ninguna palabra.',
-              false,
-              { bestWords: res.bestWords, cpuPlay: res.cpuPlay },
-            );
-            return;
-          }
-          await dictionaryEngine.ensureLoaded();
-          const localMatches = dictionaryEngine.findValidWordsForRack(rack, 10);
-          const localCpu = cpuDifficulty
-            ? dictionaryEngine.pickCpuLetrasPlay(rack, cpuDifficulty)
-            : undefined;
-          commitRef.current(
-            '-',
-            0,
-            'No formaste ninguna palabra.',
-            false,
-            { bestWords: localMatches, cpuPlay: localCpu },
-          );
-        })();
+        void runEmptyLetrasVerification(rack, fromTimeout);
         return;
       }
 
@@ -1986,10 +2458,9 @@ export function GameArena({
       cifrasSteps.length,
       wordDraft,
       letrasTiles,
-      mode,
-      settings.cpuDifficulty,
       commitRoundOutcome,
       runCifrasVerification,
+      runEmptyLetrasVerification,
       runGeminiLetrasVerification,
     ],
   );
@@ -2179,17 +2650,19 @@ export function GameArena({
         },
       }}
       className={`w-full max-w-6xl mx-auto flex flex-col gap-5 ${getCountdownClimaxStageClass({
-        active: isRoundActive && !duelCurtain && !isPaused,
+        active: isRoundActive && !duelCurtain && !isPaused && freezeSecondsLeft <= 0,
         timeLeft,
         configuredTime: effectiveTimeLimit,
+        phase,
         enabled: settings.climaxFlashFinal5sEnabled,
         reducedMotion: Boolean(prefersReducedMotion || settings.reducedMotion),
       })}`}
     >
       <CountdownClimaxOverlay
-        active={isRoundActive && !duelCurtain && !isPaused}
+        active={isRoundActive && !duelCurtain && !isPaused && freezeSecondsLeft <= 0}
         timeLeft={timeLeft}
         configuredTime={effectiveTimeLimit}
+        phase={phase}
         enabled={settings.climaxFlashFinal5sEnabled}
       />
       <motion.div
@@ -2319,6 +2792,43 @@ export function GameArena({
                 >
                   {blitzStreak}
                 </motion.div>
+              </div>
+            )}
+
+            {mode === 'bomba_tiempo' && (
+              <div className="text-center">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-300 flex items-center gap-1">
+                  <Flame className="w-3 h-3 text-rose-400" />
+                  <span>Reserva Bomba</span>
+                </div>
+                <div className="text-xl font-mono font-extrabold text-rose-300 tabular-nums">
+                  {bombaTimePool}s
+                </div>
+              </div>
+            )}
+
+            {mode === 'ruleta_caos' && chaosModifier && (
+              <div className="text-left max-w-[200px]">
+                <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                  {chaosModifier.badge}
+                </div>
+                <div className="text-xs font-bold text-white truncate">
+                  {chaosModifier.label}
+                </div>
+              </div>
+            )}
+
+            {freezeSecondsLeft > 0 && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/60 text-xs font-mono font-bold text-cyan-200 whitespace-nowrap">
+                <Snowflake className="w-3.5 h-3.5 text-cyan-300" />
+                <span>Reloj congelado {freezeSecondsLeft}s</span>
+              </div>
+            )}
+
+            {doubleBetActive && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/60 text-xs font-mono font-bold text-amber-200 whitespace-nowrap">
+                <Coins className="w-3.5 h-3.5 text-amber-300" />
+                <span>Apuesta ×2 activa</span>
               </div>
             )}
 
@@ -2537,8 +3047,10 @@ export function GameArena({
           configuredTime={effectiveTimeLimit}
           maxTime={maxTime}
           timeLeft={timeLeft}
+          phase={phase}
           isRoundActive={isRoundActive && !duelCurtain}
           isPaused={isPaused}
+          freezeSecondsLeft={freezeSecondsLeft}
           extraUsed={extraTimeUsed}
           allowExtraTime={settings.allowExtraTimeWildcard}
           extraSeconds={settings.extraTimeSeconds}
@@ -2671,30 +3183,41 @@ export function GameArena({
                   >
                     {/* Header tiles: Word letters for Letras OR Target vs Submitted value for Cifras */}
                     {verifyState.kind === 'letras' ? (
-                      <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
-                        {verifyState.word.split('').map((ch, idx) => (
-                          <motion.span
-                            key={`${ch}_${idx}`}
-                            initial={{ opacity: 0, y: 12, scale: 0.8 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            transition={{
-                              type: 'spring',
-                              stiffness: 340,
-                              damping: 18,
-                              delay: idx * 0.035,
-                            }}
-                            className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl font-mono font-black text-2xl sm:text-3xl flex items-center justify-center border ${
-                              verifyState.status === 'verdict'
-                                ? verifyState.valid
-                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.32)]'
-                                  : 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
-                                : 'game-tile text-white'
-                            }`}
-                          >
-                            {ch}
-                          </motion.span>
-                        ))}
-                      </div>
+                      verifyState.emptyReason ? (
+                        <div className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-rose-950/65 border border-rose-400/55 text-rose-200 font-mono font-black text-base sm:text-xl uppercase tracking-widest shadow-[0_0_24px_rgba(244,63,94,0.25)]">
+                          <TimerOff className="w-5 h-5 text-rose-300 shrink-0" />
+                          <span>
+                            {verifyState.emptyReason === 'timeout'
+                              ? 'Tiempo agotado · Sin palabra'
+                              : 'Sin palabra formada'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
+                          {verifyState.word.split('').map((ch, idx) => (
+                            <motion.span
+                              key={`${ch}_${idx}`}
+                              initial={{ opacity: 0, y: 12, scale: 0.8 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              transition={{
+                                type: 'spring',
+                                stiffness: 340,
+                                damping: 18,
+                                delay: idx * 0.035,
+                              }}
+                              className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl font-mono font-black text-2xl sm:text-3xl flex items-center justify-center border ${
+                                verifyState.status === 'verdict'
+                                  ? verifyState.valid
+                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.32)]'
+                                    : 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_24px_rgba(244,63,94,0.28)]'
+                                  : 'game-tile text-white'
+                              }`}
+                            >
+                              {ch}
+                            </motion.span>
+                          ))}
+                        </div>
+                      )
                     ) : (
                       <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
                         <div className="flex flex-col items-center gap-1.5">
@@ -2948,11 +3471,15 @@ export function GameArena({
                           }`}
                         >
                           {verifyState.kind === 'letras'
-                            ? verifyState.apiError
-                              ? 'Error al verificar'
-                              : verifyState.valid
-                                ? '¡Correcto!'
-                                : 'Incorrecto'
+                            ? verifyState.emptyReason === 'timeout'
+                              ? '¡Tiempo agotado!'
+                              : verifyState.emptyReason === 'manual'
+                                ? 'Sin palabra'
+                                : verifyState.apiError
+                                  ? 'Error al verificar'
+                                  : verifyState.valid
+                                    ? '¡Correcto!'
+                                    : 'Incorrecto'
                             : verifyState.exact
                               ? '¡Exacto!'
                               : verifyState.valid
@@ -2979,6 +3506,20 @@ export function GameArena({
                                 : '+0 puntos'}
                           </div>
                         )}
+
+                        {verifyState.kind === 'letras' &&
+                          verifyState.emptyReason &&
+                          (settings.showBestPossibleSpoiler ||
+                            revealOptimalSolution) &&
+                          verifyState.apiExtras?.bestWords?.[0] && (
+                            <div className="px-4 py-2 rounded-xl bg-cyan-950/50 border border-cyan-500/35 text-xs sm:text-sm text-cyan-200 font-mono">
+                              Mejor palabra del atril:{' '}
+                              <strong className="text-amber-300">
+                                {verifyState.apiExtras.bestWords[0].word}
+                              </strong>{' '}
+                              ({verifyState.apiExtras.bestWords[0].length} letras)
+                            </div>
+                          )}
 
                         <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
                           {verifyState.kind === 'letras' && verifyState.apiError && (
@@ -3185,6 +3726,17 @@ export function GameArena({
                     : 'Te faltaron puntos para alcanzar los 50 de la gran final.'}
                 </div>
               </div>
+            ) : mode === 'bomba_tiempo' ? (
+              <div className="text-xl text-slate-200 font-mono tabular-nums space-y-1">
+                <div>
+                  Rondas superadas antes de explotar:{' '}
+                  <strong className="text-rose-400">{Math.max(0, roundNum - 1)}</strong>
+                </div>
+                <div className="text-base text-slate-400">
+                  Puntuación total:{' '}
+                  <strong className="text-amber-400">{p1Score} puntos</strong>
+                </div>
+              </div>
             ) : (
               <div className="text-xl text-slate-200 font-mono tabular-nums">
                 Puntuación final:{' '}
@@ -3257,10 +3809,41 @@ export function GameArena({
           </div>
         )}
 
+        {rouletteSpinning && (
+          <div className="py-6 flex flex-col items-center justify-center gap-3 text-center rounded-2xl bg-gradient-to-br from-amber-950/50 via-slate-950/90 to-cyan-950/50 border border-amber-400/55 shadow-[0_0_32px_rgba(251,191,36,0.2)]">
+            <Dices className="w-9 h-9 text-amber-300 animate-spin" />
+            <div className="text-xs font-mono font-bold uppercase tracking-widest text-amber-300">
+              Girando la Ruleta del Caos…
+            </div>
+            <div className="text-xl font-display font-extrabold text-white">
+              {roulettePreviewLabel || 'Seleccionando modificador…'}
+            </div>
+          </div>
+        )}
+
+        {swapTileMode && isRoundActive && phase === 'letras' && (
+          <div className="rounded-xl bg-cyan-950/55 border border-cyan-400/60 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-semibold text-cyan-100">
+            <span className="inline-flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span>
+                Modo Cambiar Ficha activo: pulsa cualquier ficha libre del atril para sustituir su letra al instante.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSwapTileMode(false)}
+              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 whitespace-nowrap cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
         {!duelCurtain &&
           !matchFinished &&
           !awaitingVowels &&
-          !verifyState && (
+          !verifyState &&
+          !rouletteSpinning && (
           <>
             {isLlaveEnigmaPhase && (
               <div className="space-y-5">
@@ -3758,15 +4341,17 @@ export function GameArena({
                             ? 'w-14 h-14 sm:w-16 sm:h-16 text-2xl sm:text-3xl'
                             : 'w-12 h-12 sm:w-14 sm:h-14 text-xl sm:text-2xl'
                         } ${
-                          isHoverTarget
-                            ? tildeDrag?.hoverValidVowel
-                              ? 'game-tile-selected ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)]'
-                              : 'bg-rose-950/90 border-2 border-rose-400 text-rose-200 ring-2 ring-rose-400/70'
-                            : hasTilde
-                              ? 'game-tile ring-2 ring-amber-400 text-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.35)]'
-                              : tile.used
-                                ? 'bg-slate-900 border border-slate-800 text-slate-600'
-                                : 'game-tile'
+                          swapTileMode && !tile.used
+                            ? 'game-tile ring-2 ring-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.45)] animate-pulse'
+                            : isHoverTarget
+                              ? tildeDrag?.hoverValidVowel
+                                ? 'game-tile-selected ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)]'
+                                : 'bg-rose-950/90 border-2 border-rose-400 text-rose-200 ring-2 ring-rose-400/70'
+                              : hasTilde
+                                ? 'game-tile ring-2 ring-amber-400 text-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.35)]'
+                                : tile.used
+                                  ? 'bg-slate-900 border border-slate-800 text-slate-600'
+                                  : 'game-tile'
                         }`}
                       >
                         {displayChar}
@@ -3878,6 +4463,61 @@ export function GameArena({
               </div>
             )}
 
+            {settings.allowPowerUpsWildcard &&
+              isRoundActive &&
+              !isLlaveEnigmaPhase && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-800/60">
+                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-300">
+                    Supercomodines (1 uso/partida)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={freezeUsed || effectiveTimeLimit === 0 || isPaused}
+                      onClick={handleActivateFreeze}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/70 disabled:opacity-40 disabled:pointer-events-none border border-cyan-500/45 text-xs font-bold text-cyan-200 whitespace-nowrap cursor-pointer"
+                    >
+                      <Snowflake className="w-3.5 h-3.5 text-cyan-300" />
+                      <span>{freezeUsed ? 'Congelar usado' : 'Congelar 8s'}</span>
+                    </button>
+                    {phase === 'letras' && (
+                      <button
+                        type="button"
+                        disabled={swapUsed || isPaused}
+                        onClick={handleActivateSwap}
+                        className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl disabled:opacity-40 disabled:pointer-events-none border text-xs font-bold whitespace-nowrap cursor-pointer ${
+                          swapTileMode
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{swapUsed ? 'Cambio usado' : 'Cambiar ficha'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={doubleBetUsed || isPaused}
+                      onClick={handleActivateDoubleBet}
+                      className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl disabled:opacity-40 disabled:pointer-events-none border text-xs font-bold whitespace-nowrap cursor-pointer ${
+                        doubleBetActive
+                          ? 'bg-amber-500 text-slate-950 border-amber-300'
+                          : 'bg-amber-950/60 hover:bg-amber-900/60 border-amber-500/45 text-amber-200'
+                      }`}
+                    >
+                      <Coins className="w-3.5 h-3.5" />
+                      <span>
+                        {doubleBetActive
+                          ? 'Apuesta ×2 activa'
+                          : doubleBetUsed
+                            ? 'Apuesta usada'
+                            : 'Apuesta ×2'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {hintText && (
               <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-amber-200 font-medium flex items-center gap-2">
                 <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3892,7 +4532,7 @@ export function GameArena({
             <button
               type="button"
               onClick={startRound}
-              disabled={isRoundActive || awaitingVowels || llaveLoading}
+              disabled={isRoundActive || awaitingVowels || llaveLoading || rouletteSpinning}
               className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold text-sm uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4" />
@@ -3902,9 +4542,11 @@ export function GameArena({
                   : outcome
                     ? mode === 'supervivencia' && survivalLives <= 0
                       ? 'Ver resultado Supervivencia'
-                      : isMultiRoundMatch && roundNum >= totalRounds
-                        ? 'Ver resultado final'
-                        : 'Siguiente ronda'
+                      : mode === 'bomba_tiempo' && bombaTimePool <= 0
+                        ? 'Ver resultado Bomba'
+                        : isMultiRoundMatch && roundNum >= totalRounds
+                          ? 'Ver resultado final'
+                          : 'Siguiente ronda'
                     : 'Comenzar ronda'}
               </span>
             </button>
@@ -3932,7 +4574,8 @@ export function GameArena({
               {isRoundActive &&
                 !isLlaveEnigmaPhase &&
                 settings.allowHintsWildcard &&
-                mode !== 'gran_experto' && (
+                mode !== 'gran_experto' &&
+                chaosModifier?.id !== 'no_hints' && (
                   <button
                     type="button"
                     onClick={handleHint}
@@ -3959,6 +4602,7 @@ export function GameArena({
 
       {outcome && (
         <motion.div
+          ref={outcomeCardRef}
           initial={{ opacity: 0, y: 34, scale: 0.94 }}
           animate={{
             opacity: 1,
@@ -4058,6 +4702,11 @@ export function GameArena({
                 </span>
               </div>
               <p className="text-xs text-slate-300">{outcome.userDetail}</p>
+              {mode === 'bomba_tiempo' && lastBombaDelta && (
+                <div className="text-xs font-mono font-bold text-rose-300 bg-rose-950/45 border border-rose-500/35 rounded-lg px-2.5 py-1 inline-block">
+                  Reserva Bomba: {lastBombaDelta}
+                </div>
+              )}
 
               {outcome.p2Answer !== undefined && (
                 <div className="pt-3 mt-3 border-t border-slate-800">

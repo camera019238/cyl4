@@ -41,10 +41,10 @@ const PROMO_SITES: PromoSiteItem[] = [
   {
     badge: 'Regla de Ruffini',
     glyphs: 'x³ + 2x² - 5',
-    headline: 'ruffini.pages.dev',
-    href: 'https://ruffini.pages.dev',
+    headline: 'ruffinilab.pages.dev',
+    href: 'https://ruffinilab.pages.dev',
     sub: 'Resuelve y practica la regla de Ruffini paso a paso con raíces racionales y teoremas de 3º ESO.',
-    cta: 'Practicar Ruffini',
+    cta: 'Abrir RuffiniLab',
     headlineFontClass: 'font-[Space_Grotesk]',
     bodyFontClass: 'font-[Space_Grotesk]',
     gradientClass: 'from-[#062119] via-[#0c1d2e] to-[#0a1829]',
@@ -184,8 +184,8 @@ export function SimbolosPromoBanner({
       onClick={() => soundEngine.play('hint')}
       whileHover={prefersReducedMotion ? undefined : { scale: 1.01, y: -2 }}
       whileTap={prefersReducedMotion ? undefined : { scale: 0.99 }}
-      className={`group relative overflow-hidden flex flex-wrap items-center justify-between gap-3 rounded-2xl border ${item.borderClass} bg-gradient-to-r ${item.gradientClass} hover:border-amber-300/75 transition-colors cursor-pointer ${
-        compact ? 'px-4 py-3' : 'px-5 py-4 sm:px-6'
+      className={`group relative overflow-hidden flex items-center justify-between gap-2.5 rounded-2xl border ${item.borderClass} bg-gradient-to-r ${item.gradientClass} hover:border-amber-300/75 transition-colors cursor-pointer ${
+        compact ? 'px-3 py-1.5 sm:py-2' : 'px-5 py-4 sm:px-6'
       }`}
     >
       {!prefersReducedMotion && (
@@ -209,30 +209,38 @@ export function SimbolosPromoBanner({
           animate={{ opacity: 1, y: 0 }}
           exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
           transition={{ duration: 0.22 }}
-          className="relative z-10 flex items-center gap-3.5 min-w-0 flex-1"
+          className="relative z-10 flex items-center gap-2.5 min-w-0 flex-1"
         >
           <div
             aria-hidden="true"
-            className={`${item.headlineFontClass} shrink-0 px-3 py-2 rounded-xl bg-white/8 border border-white/15 text-amber-200 font-extrabold text-sm sm:text-base tracking-wide`}
+            className={`${item.headlineFontClass} hidden sm:block shrink-0 ${
+              compact ? 'px-2.5 py-1 text-xs' : 'px-3 py-2 text-sm sm:text-base'
+            } rounded-xl bg-white/8 border border-white/15 text-amber-200 font-extrabold tracking-wide`}
           >
             {item.glyphs}
           </div>
-          <div className="min-w-0 text-left space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 text-left space-y-0.5 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider ${item.badgeClass}`}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 ${item.badgeClass}`}
               >
-                <Sparkles className="w-3 h-3" />
+                <Sparkles className="w-2.5 h-2.5" />
                 <span>{item.badge}</span>
               </span>
               <span
-                className={`${item.headlineFontClass} text-base sm:text-lg font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent`}
+                className={`${item.headlineFontClass} ${
+                  compact ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'
+                } font-extrabold tracking-tight truncate bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent`}
               >
                 {item.headline}
               </span>
             </div>
             <p
-              className={`${item.bodyFontClass} text-xs sm:text-sm font-semibold text-slate-200/90 leading-snug`}
+              className={`${item.bodyFontClass} ${
+                compact
+                  ? 'hidden md:block text-[11px] truncate'
+                  : 'text-xs sm:text-sm leading-snug'
+              } font-semibold text-slate-200/90`}
             >
               {item.sub}
             </p>
@@ -240,30 +248,32 @@ export function SimbolosPromoBanner({
         </motion.div>
       </AnimatePresence>
 
-      <div className="relative z-10 flex items-center gap-2 shrink-0 ml-auto">
+      <div className="relative z-10 flex items-center gap-1.5 shrink-0 ml-auto">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={(e) => handleStep(e, -1)}
             aria-label="Anuncio anterior"
-            className="w-8 h-8 rounded-lg bg-slate-950/60 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+            className="w-7 h-7 rounded-lg bg-slate-950/60 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={(e) => handleStep(e, 1)}
             aria-label="Siguiente anuncio"
-            className="w-8 h-8 rounded-lg bg-slate-950/60 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+            className="w-7 h-7 rounded-lg bg-slate-950/60 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
         <span
-          className={`${item.headlineFontClass} inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r ${item.ctaClass} text-slate-950 font-extrabold text-xs uppercase tracking-wide shrink-0 group-hover:brightness-110 transition`}
+          className={`${item.headlineFontClass} inline-flex items-center gap-1 ${
+            compact ? 'min-h-[32px] px-2.5 py-1 text-[11px]' : 'min-h-[38px] px-3.5 py-1.5 text-xs'
+          } rounded-xl bg-gradient-to-r ${item.ctaClass} text-slate-950 font-extrabold uppercase tracking-wide shrink-0 group-hover:brightness-110 transition`}
         >
           <span>{item.cta}</span>
-          <ArrowUpRight className="w-4 h-4 shrink-0" />
+          <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
         </span>
       </div>
     </motion.a>

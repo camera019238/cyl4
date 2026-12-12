@@ -27,7 +27,15 @@ import { verifyWordViaApi } from '../engine/letrasApi';
 import { soundEngine } from '../engine/sound';
 import type { ChallengeStats, PlayerStats } from '../engine/storage';
 
-type ChallengeId = 'anagrama' | 'mental' | 'escalera' | 'familia';
+type ChallengeId =
+  | 'anagrama'
+  | 'mental'
+  | 'escalera'
+  | 'familia'
+  | 'fiebre'
+  | 'enigma5'
+  | 'encadenadas'
+  | 'ecuacion';
 
 interface ChallengesHubProps {
   dictStats: DictionaryStats;
@@ -43,6 +51,10 @@ const CHALLENGE_TABS: { id: ChallengeId; label: string }[] = [
   { id: 'mental', label: 'Cálculo Express' },
   { id: 'escalera', label: 'Escalera Léxica' },
   { id: 'familia', label: 'Familia de Palabras' },
+  { id: 'fiebre', label: 'Fiebre de Atril' },
+  { id: 'enigma5', label: 'Wordle Plató 5' },
+  { id: 'encadenadas', label: 'Encadenadas' },
+  { id: 'ecuacion', label: 'Ecuación Oculta' },
 ];
 
 function scrambleWord(word: string): string[] {
@@ -98,8 +110,8 @@ export function ChallengesHub({
             <span>Desafíos Especiales de Entrenamiento</span>
           </h2>
           <p className="text-sm text-slate-400">
-            Cuatro pruebas contrarreloj y de agilidad mental conectadas a la
-            API de Gemini y al motor de cálculo.
+            Ocho pruebas contrarreloj y de agilidad mental conectadas al motor de
+            cálculo, al diccionario y a la API de Gemini.
           </p>
         </div>
 
@@ -150,6 +162,34 @@ export function ChallengesHub({
       {activeChallenge === 'familia' && (
         <WordFamilyChallenge
           dictStats={dictStats}
+          stats={stats.challenges}
+          onUpdateChallengeStats={onUpdateChallengeStats}
+        />
+      )}
+
+      {activeChallenge === 'fiebre' && (
+        <RackFeverChallenge
+          stats={stats.challenges}
+          onUpdateChallengeStats={onUpdateChallengeStats}
+        />
+      )}
+
+      {activeChallenge === 'enigma5' && (
+        <Enigma5Challenge
+          stats={stats.challenges}
+          onUpdateChallengeStats={onUpdateChallengeStats}
+        />
+      )}
+
+      {activeChallenge === 'encadenadas' && (
+        <ChainedWordsChallenge
+          stats={stats.challenges}
+          onUpdateChallengeStats={onUpdateChallengeStats}
+        />
+      )}
+
+      {activeChallenge === 'ecuacion' && (
+        <HiddenEquationChallenge
           stats={stats.challenges}
           onUpdateChallengeStats={onUpdateChallengeStats}
         />
@@ -1277,3 +1317,976 @@ function WordFamilyChallenge({
     </div>
   );
 }
+
+function RackFeverChallenge({
+  stats,
+  onUpdateChallengeStats,
+}: {
+  stats: ChallengeStats;
+  onUpdateChallengeStats: ChallengesHubProps['onUpdateChallengeStats'];
+}) {
+  const [rack, setRack] = useState<string[]>(() =>
+    dictionaryEngine.generateLetrasRack(4),
+  );
+  const [possibleSet, setPossibleSet] = useState<Set<string>>(() => new Set());
+  const [foundWords, setFoundWords] = useState<string[]>([]);
+  const [draft, setDraft] = useState('');
+  const [timeLeft, setTimeLeft] = useState(60);
+  const [running, setRunning] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const startSession = () => {
+    const nextRack = dictionaryEngine.generateLetrasRack(4);
+    const localHits = dictionaryEngine
+      .findValidWordsForRack(nextRack, 80)
+      .filter((m) => m.word.length >= 3)
+      .map((m) => m.word);
+    soundEngine.play('gong');
+    setRack(nextRack);
+    setPossibleSet(new Set(localHits));
+    setFoundWords([]);
+    setDraft('');
+    setTimeLeft(60);
+    setFinished(false);
+    setRunning(true);
+    setFeedback(null);
+  };
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setRunning(false);
+          setFinished(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  useEffect(() => {
+    if (!finished) return;
+    if (foundWords.length >= 5) {
+      soundEngine.play('victory');
+    } else if (foundWords.length === 0) {
+      soundEngine.play('defeat');
+    } else {
+      soundEngine.play('gong');
+    }
+    if (foundWords.length > 0) {
+      onUpdateChallengeStats(
+        (curr) => ({
+          feverBestCount: Math.max(curr.feverBestCount, foundWords.length),
+        }),
+        foundWords.length * 2,
+      );
+    }
+  }, [finished, foundWords.length, onUpdateChallengeStats]);
+
+  const canBuildFromRack = (word: string, letters: string[]): boolean => {
+    const pool = [...letters];
+    for (const ch of word) {
+      const idx = pool.indexOf(ch);
+      if (idx === -1) return false;
+      pool.splice(idx, 1);
+    }
+    return true;
+  };
+
+  const handleSubmit = async () => {
+    if (!running || checking) return;
+    const clean = normalizeWord(draft).replace(/[^A-ZÑ]/g, '');
+    setDraft('');
+    if (clean.length < 3) {
+      soundEngine.play('error');
+      setFeedback('Mínimo 3 letras para puntuar.');
+      return;
+    }
+    if (foundWords.includes(clean)) {
+      soundEngine.play('error');
+      setFeedback(`Ya encontraste "${clean}".`);
+      return;
+    }
+    if (!canBuildFromRack(clean, rack)) {
+      soundEngine.play('error');
+      setFeedback(`"${clean}" usa letras que no están en el atril.`);
+      return;
+    }
+    if (possibleSet.has(clean)) {
+      soundEngine.play('wordHit');
+      setFoundWords((prev) => [...prev, clean]);
+      setFeedback(`¡Válida! +${clean.length} letras (${clean}).`);
+      return;
+    }
+    setChecking(true);
+    const res = await verifyWordViaApi(clean, rack);
+    setChecking(false);
+    if (res.ok && res.valid) {
+      soundEngine.play('wordHit');
+      setFoundWords((prev) => [...prev, clean]);
+      setFeedback(`¡Válida según Gemini! (${clean}).`);
+    } else {
+      soundEngine.play('error');
+      setFeedback(
+        res.ok
+          ? `"${clean}" no fue aceptada.`
+          : res.error,
+      );
+    }
+  };
+
+  return (
+    <div className="bg-[#0F1B33] border border-slate-700/60 rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h3 className="text-lg font-bold text-white flex items-center gap-2">
+            <Flame className="w-5 h-5 text-amber-400" />
+            <span>Fiebre de Atril (60s)</span>
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Encuentra tantas palabras válidas de 3 o más letras como puedas en
+            un mismo atril de 10 fichas.
+          </p>
+        </div>
+        <div className="flex items-center gap-6 font-mono tabular-nums">
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Tiempo
+            </div>
+            <div
+              className={`text-2xl font-extrabold ${
+                timeLeft <= 10 && running
+                  ? 'text-rose-500 drop-shadow-[0_0_12px_rgba(244,63,94,0.65)]'
+                  : 'text-white'
+              }`}
+            >
+              {timeLeft}s
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Palabras
+            </div>
+            <div className="text-2xl font-extrabold text-amber-400">
+              {foundWords.length}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Récord
+            </div>
+            <div className="text-xl font-extrabold text-cyan-300">
+              {Math.max(stats.feverBestCount, foundWords.length)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {!running ? (
+        <div className="py-8 flex flex-col items-center justify-center gap-4 text-center">
+          {finished ? (
+            <>
+              <Sparkles className="w-10 h-10 text-amber-400" />
+              <div className="text-2xl font-extrabold text-white">
+                ¡Tiempo agotado! {foundWords.length} palabras válidas
+              </div>
+              {foundWords.length > 0 && (
+                <div className="flex flex-wrap justify-center gap-1.5 max-w-lg">
+                  {foundWords.map((w) => (
+                    <span
+                      key={w}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/40 font-mono text-xs font-bold text-emerald-200"
+                    >
+                      {w}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-slate-300 max-w-md">
+              Un atril de 10 letras y 60 segundos en el reloj. Escribe sin
+              parar para sumar tu récord de palabras válidas sin repetir.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={startSession}
+            className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm uppercase tracking-wide cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>{finished ? 'Nuevo atril 60s' : 'Iniciar Fiebre de Atril'}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap justify-center gap-2">
+            {rack.map((ch, idx) => (
+              <button
+                key={`${ch}_${idx}`}
+                type="button"
+                onClick={() => {
+                  soundEngine.play('tile');
+                  setDraft((d) => (d + ch).slice(0, 10));
+                }}
+                className="w-11 h-12 sm:w-12 sm:h-14 rounded-xl game-tile font-mono font-extrabold text-xl text-white flex items-center justify-center cursor-pointer"
+              >
+                {ch}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSubmit();
+            }}
+            className="flex flex-col sm:flex-row gap-2.5"
+          >
+            <input
+              type="text"
+              maxLength={10}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value.toUpperCase())}
+              placeholder="Escribe palabras del atril…"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 outline-none font-mono font-bold text-lg uppercase text-white"
+            />
+            <button
+              type="submit"
+              disabled={checking}
+              className="min-h-[48px] px-6 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm cursor-pointer"
+            >
+              {checking ? 'Validando…' : 'Añadir palabra'}
+            </button>
+          </form>
+
+          {feedback && (
+            <p className="text-xs font-medium text-cyan-200">{feedback}</p>
+          )}
+
+          {foundWords.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {foundWords.map((w) => (
+                <span
+                  key={w}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-950/45 border border-emerald-500/40 font-mono text-xs font-bold text-emerald-200"
+                >
+                  {w}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SPANISH_QWERTY_ROWS = [
+  ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
+  ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'Ñ'],
+  ['ENTRAR', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', 'BORRAR'],
+];
+
+type LetterHintState = 'correct' | 'present' | 'absent';
+
+function evaluateWordleRow(guess: string, target: string): LetterHintState[] {
+  const res: LetterHintState[] = Array(5).fill('absent');
+  const pool = target.split('');
+  for (let i = 0; i < 5; i++) {
+    if (guess[i] === pool[i]) {
+      res[i] = 'correct';
+      pool[i] = '_';
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    if (res[i] === 'correct') continue;
+    const idx = pool.indexOf(guess[i]);
+    if (idx !== -1) {
+      res[i] = 'present';
+      pool[idx] = '_';
+    }
+  }
+  return res;
+}
+
+function Enigma5Challenge({
+  stats,
+  onUpdateChallengeStats,
+}: {
+  stats: ChallengeStats;
+  onUpdateChallengeStats: ChallengesHubProps['onUpdateChallengeStats'];
+}) {
+  const [secret, setSecret] = useState<string>(
+    () => dictionaryEngine.pickRandomBaseWord(5, 5) ?? 'PLATO',
+  );
+  const [guesses, setGuesses] = useState<string[]>([]);
+  const [current, setCurrent] = useState('');
+  const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const startNewGame = useCallback(() => {
+    const picked = dictionaryEngine.pickRandomBaseWord(5, 5) ?? 'PLATO';
+    soundEngine.play('tile');
+    setSecret(picked);
+    setGuesses([]);
+    setCurrent('');
+    setStatus('playing');
+    setNotice(null);
+    setChecking(false);
+  }, []);
+
+  const submitGuess = useCallback(async () => {
+    if (status !== 'playing' || checking) return;
+    const clean = normalizeWord(current).replace(/[^A-ZÑ]/g, '');
+    if (clean.length !== 5) {
+      soundEngine.play('error');
+      setNotice('Introduce exactamente 5 letras.');
+      return;
+    }
+
+    let valid = clean === secret || dictionaryEngine.validateWord(clean).valid;
+    if (!valid) {
+      setChecking(true);
+      const apiRes = await verifyWordViaApi(clean);
+      setChecking(false);
+      if (!apiRes.ok) {
+        soundEngine.play('error');
+        setNotice(apiRes.error);
+        return;
+      }
+      valid = apiRes.valid;
+    }
+
+    if (!valid) {
+      soundEngine.play('error');
+      setNotice(`"${clean}" no aparece en el diccionario español.`);
+      return;
+    }
+
+    const nextGuesses = [...guesses, clean];
+    setGuesses(nextGuesses);
+    setCurrent('');
+    setNotice(null);
+
+    if (clean === secret) {
+      soundEngine.play('victory');
+      setStatus('won');
+      setNotice(`¡Descifrada en ${nextGuesses.length} intentos! (+12 pts)`);
+      onUpdateChallengeStats(
+        (curr) => ({ enigmaSolvedCount: curr.enigmaSolvedCount + 1 }),
+        12,
+      );
+    } else if (nextGuesses.length >= 6) {
+      soundEngine.play('defeat');
+      setStatus('lost');
+      setNotice(`Fin de intentos. La palabra secreta era ${secret}.`);
+    } else {
+      soundEngine.play('tile');
+    }
+  }, [status, checking, current, secret, guesses, onUpdateChallengeStats]);
+
+  const handleKeyPress = useCallback(
+    (key: string) => {
+      if (status !== 'playing' || checking) return;
+      if (key === 'ENTRAR' || key === 'ENTER') {
+        void submitGuess();
+        return;
+      }
+      if (key === 'BORRAR' || key === 'BACKSPACE') {
+        setCurrent((c) => c.slice(0, -1));
+        setNotice(null);
+        return;
+      }
+      const ch = normalizeWord(key).replace(/[^A-ZÑ]/g, '');
+      if (ch.length === 1 && current.length < 5) {
+        soundEngine.play('tick');
+        setCurrent((c) => c + ch);
+        setNotice(null);
+      }
+    },
+    [status, checking, submitGuess, current.length],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleKeyPress('ENTER');
+      } else if (e.key === 'Backspace') {
+        handleKeyPress('BACKSPACE');
+      } else if (/^[a-zA-ZñÑáéíóúÁÉÍÓÚ]$/.test(e.key)) {
+        handleKeyPress(e.key);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleKeyPress]);
+
+  const keyColorMap = useMemo(() => {
+    const map = new Map<string, LetterHintState>();
+    const rank: Record<LetterHintState, number> = {
+      absent: 1,
+      present: 2,
+      correct: 3,
+    };
+    for (const g of guesses) {
+      const states = evaluateWordleRow(g, secret);
+      for (let i = 0; i < 5; i++) {
+        const ch = g[i];
+        const prev = map.get(ch);
+        if (!prev || rank[states[i]] > rank[prev]) {
+          map.set(ch, states[i]);
+        }
+      }
+    }
+    return map;
+  }, [guesses, secret]);
+
+  return (
+    <div className="bg-[#0F1B33] border border-slate-700/60 rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h3 className="text-lg font-bold text-white">
+            Wordle del Plató · Enigma 5
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Adivina la palabra secreta de 5 letras en máximo 6 intentos.
+          </p>
+        </div>
+        <div className="flex items-center gap-4 font-mono tabular-nums">
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Resueltas
+            </div>
+            <div className="text-xl font-extrabold text-emerald-400">
+              {stats.enigmaSolvedCount}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={startNewGame}
+            className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 cursor-pointer"
+          >
+            Nueva palabra
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col items-center gap-1.5">
+        {Array.from({ length: 6 }).map((_, rowIdx) => {
+          const submitted = guesses[rowIdx];
+          const isActiveRow = status === 'playing' && rowIdx === guesses.length;
+          const rowText = submitted ?? (isActiveRow ? current : '');
+          const hints = submitted ? evaluateWordleRow(submitted, secret) : null;
+          return (
+            <div key={rowIdx} className="flex gap-1.5">
+              {Array.from({ length: 5 }).map((__, colIdx) => {
+                const ch = rowText[colIdx] ?? '';
+                const st = hints ? hints[colIdx] : null;
+                return (
+                  <div
+                    key={colIdx}
+                    className={`w-12 h-12 sm:w-14 sm:h-14 rounded-xl border-2 font-mono font-black text-2xl flex items-center justify-center transition-colors ${
+                      st === 'correct'
+                        ? 'bg-emerald-500/85 border-emerald-300 text-slate-950'
+                        : st === 'present'
+                          ? 'bg-amber-400/85 border-amber-200 text-slate-950'
+                          : st === 'absent'
+                            ? 'bg-slate-800 border-slate-700 text-slate-400'
+                            : ch
+                              ? 'bg-slate-900 border-cyan-400 text-white'
+                              : 'bg-slate-950/75 border-slate-800 text-slate-600'
+                    }`}
+                  >
+                    {ch}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+
+      {notice && (
+        <div
+          className={`text-center text-xs sm:text-sm font-semibold px-3 py-2 rounded-xl border ${
+            status === 'won'
+              ? 'bg-emerald-950/40 border-emerald-500/45 text-emerald-200'
+              : status === 'lost'
+                ? 'bg-rose-950/40 border-rose-500/45 text-rose-200'
+                : 'bg-slate-950/70 border-slate-700 text-amber-200'
+          }`}
+        >
+          {notice}
+        </div>
+      )}
+
+      <div className="space-y-1.5 max-w-lg mx-auto">
+        {SPANISH_QWERTY_ROWS.map((row, rIdx) => (
+          <div key={rIdx} className="flex justify-center gap-1">
+            {row.map((key) => {
+              const st = keyColorMap.get(key);
+              const isAction = key === 'ENTRAR' || key === 'BORRAR';
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={checking || status !== 'playing'}
+                  onClick={() => handleKeyPress(key)}
+                  className={`min-h-[42px] rounded-lg font-mono font-bold text-xs sm:text-sm border transition-colors cursor-pointer disabled:opacity-50 ${
+                    isAction ? 'px-2.5 sm:px-3 bg-cyan-500/20 border-cyan-500/50 text-cyan-200' : 'flex-1 max-w-[44px]'
+                  } ${
+                    st === 'correct'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : st === 'present'
+                        ? 'bg-amber-400 text-slate-950 border-amber-200'
+                        : st === 'absent'
+                          ? 'bg-slate-900 text-slate-500 border-slate-800'
+                          : !isAction
+                            ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
+                            : ''
+                  }`}
+                >
+                  {key === 'BORRAR' ? '⌫' : key === 'ENTRAR' ? 'OK' : key}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ChainedWordsChallenge({
+  stats,
+  onUpdateChallengeStats,
+}: {
+  stats: ChallengeStats;
+  onUpdateChallengeStats: ChallengesHubProps['onUpdateChallengeStats'];
+}) {
+  const [chain, setChain] = useState<string[]>([]);
+  const [turnTime, setTurnTime] = useState(15);
+  const [active, setActive] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [input, setInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const startSession = () => {
+    const seed = dictionaryEngine.pickRandomBaseWord(5, 7) ?? 'PLATO';
+    soundEngine.play('gong');
+    setChain([seed]);
+    setTurnTime(15);
+    setActive(true);
+    setFinished(false);
+    setInput('');
+    setError(null);
+  };
+
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(() => {
+      setTurnTime((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setActive(false);
+          setFinished(true);
+          soundEngine.play('defeat');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+
+  const currentWord = chain[chain.length - 1] ?? '';
+  const requiredInitial = currentWord.slice(-1);
+
+  const handleSubmit = async () => {
+    if (!active || checking || !requiredInitial) return;
+    const clean = normalizeWord(input).replace(/[^A-ZÑ]/g, '');
+    setInput('');
+    if (clean.length < 3) {
+      soundEngine.play('error');
+      setError('Usa palabras de al menos 3 letras.');
+      return;
+    }
+    if (!clean.startsWith(requiredInitial)) {
+      soundEngine.play('error');
+      setError(`Debe empezar por "${requiredInitial}".`);
+      return;
+    }
+    if (chain.includes(clean)) {
+      soundEngine.play('error');
+      setError(`"${clean}" ya fue usada en esta cadena.`);
+      return;
+    }
+
+    let valid = dictionaryEngine.validateWord(clean).valid;
+    if (!valid) {
+      setChecking(true);
+      const res = await verifyWordViaApi(clean);
+      setChecking(false);
+      if (!res.ok) {
+        soundEngine.play('error');
+        setError(res.error);
+        return;
+      }
+      valid = res.valid;
+    }
+    if (!valid) {
+      soundEngine.play('error');
+      setError(`"${clean}" no figura en el diccionario.`);
+      return;
+    }
+
+    const updated = [...chain, clean];
+    const linksMade = updated.length - 1;
+    soundEngine.play('wordHit');
+    setChain(updated);
+    setTurnTime(15);
+    setError(null);
+    onUpdateChallengeStats(
+      (curr) => ({ chainBestLength: Math.max(curr.chainBestLength, linksMade) }),
+      2,
+    );
+  };
+
+  return (
+    <div className="bg-[#0F1B33] border border-slate-700/60 rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h3 className="text-lg font-bold text-white">
+            Palabras Encadenadas (15s/turno)
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Cada palabra debe empezar por la última letra de la anterior sin
+            repetir antes de que expire el turno.
+          </p>
+        </div>
+        <div className="flex items-center gap-6 font-mono tabular-nums">
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Turno
+            </div>
+            <div
+              className={`text-2xl font-extrabold ${
+                active && turnTime <= 5 ? 'text-rose-400' : 'text-white'
+              }`}
+            >
+              {active ? `${turnTime}s` : '—'}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Cadena
+            </div>
+            <div className="text-2xl font-extrabold text-amber-400">
+              {Math.max(0, chain.length - 1)}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Récord
+            </div>
+            <div className="text-xl font-extrabold text-cyan-300">
+              {Math.max(stats.chainBestLength, Math.max(0, chain.length - 1))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {!active ? (
+        <div className="py-8 flex flex-col items-center justify-center gap-4 text-center">
+          {finished ? (
+            <div className="space-y-2">
+              <div className="text-2xl font-extrabold text-white">
+                ¡Cadena finalizada con {Math.max(0, chain.length - 1)} enlaces!
+              </div>
+              <p className="text-xs text-slate-400">
+                Última palabra: <strong className="text-amber-300">{currentWord}</strong>
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-300 max-w-md">
+              Tienes 15 segundos por palabra. Encadena vocabulario sin repetir y
+              amplía tu récord histórico.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={startSession}
+            className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-sm uppercase tracking-wide cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>{finished ? 'Nueva cadena' : 'Empezar cadena'}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="text-center bg-slate-950/75 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs uppercase tracking-wider text-slate-400">
+              Siguiente palabra debe empezar por «{requiredInitial}»
+            </div>
+            <div className="text-3xl sm:text-4xl font-mono font-extrabold text-amber-300 tracking-wider mt-1">
+              {currentWord}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSubmit();
+            }}
+            className="flex flex-col sm:flex-row gap-2.5"
+          >
+            <input
+              type="text"
+              maxLength={14}
+              value={input}
+              onChange={(e) => setInput(e.target.value.toUpperCase())}
+              placeholder={`Palabra que empiece por ${requiredInitial}…`}
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-cyan-400 outline-none font-mono font-bold text-lg uppercase text-white"
+            />
+            <button
+              type="submit"
+              disabled={checking}
+              className="min-h-[48px] px-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm cursor-pointer"
+            >
+              {checking ? 'Verificando…' : 'Encadenar'}
+            </button>
+          </form>
+
+          {error && <p className="text-xs font-medium text-rose-400">{error}</p>}
+
+          <div className="flex flex-wrap gap-1.5">
+            {chain.slice(-12).map((w, idx) => (
+              <span
+                key={`${w}_${idx}`}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs font-bold text-cyan-200"
+              >
+                {w}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface EquationPuzzle {
+  a: number;
+  b: number;
+  op: CifrasOperator;
+  result: number;
+}
+
+function generateEquationPuzzle(): EquationPuzzle {
+  const ops: CifrasOperator[] = ['+', '-', '*', '/'];
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const op = ops[Math.floor(Math.random() * ops.length)];
+    let a = Math.floor(2 + Math.random() * 25);
+    let b = Math.floor(2 + Math.random() * 14);
+    if (op === '/') {
+      b = Math.floor(2 + Math.random() * 11);
+      a = b * Math.floor(2 + Math.random() * 14);
+    } else if (op === '-' && a <= b) {
+      a = b + Math.floor(2 + Math.random() * 20);
+    }
+    const ev = evaluateCifrasOperation(a, op, b);
+    if (ev.ok && ev.result !== a && ev.result !== b) {
+      return { a, b, op, result: ev.result };
+    }
+  }
+  return { a: 12, b: 4, op: '*', result: 48 };
+}
+
+function HiddenEquationChallenge({
+  stats,
+  onUpdateChallengeStats,
+}: {
+  stats: ChallengeStats;
+  onUpdateChallengeStats: ChallengesHubProps['onUpdateChallengeStats'];
+}) {
+  const [running, setRunning] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [timeLeft, setTimeLeft] = useState(45);
+  const [streak, setStreak] = useState(0);
+  const [bestSessionStreak, setBestSessionStreak] = useState(0);
+  const [puzzle, setPuzzle] = useState<EquationPuzzle>(() =>
+    generateEquationPuzzle(),
+  );
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const startSession = () => {
+    soundEngine.play('gong');
+    setStreak(0);
+    setBestSessionStreak(0);
+    setTimeLeft(45);
+    setFinished(false);
+    setRunning(true);
+    setFeedback(null);
+    setPuzzle(generateEquationPuzzle());
+  };
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setRunning(false);
+          setFinished(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  useEffect(() => {
+    if (!finished) return;
+    if (bestSessionStreak >= 6) {
+      soundEngine.play('victory');
+    } else {
+      soundEngine.play('gong');
+    }
+    if (bestSessionStreak > 0) {
+      onUpdateChallengeStats(
+        (curr) => ({
+          equationBestStreak: Math.max(
+            curr.equationBestStreak,
+            bestSessionStreak,
+          ),
+        }),
+        bestSessionStreak * 2,
+      );
+    }
+  }, [finished, bestSessionStreak, onUpdateChallengeStats]);
+
+  const handleChooseOp = (op: CifrasOperator) => {
+    if (!running) return;
+    const check = evaluateCifrasOperation(puzzle.a, op, puzzle.b);
+    if (check.ok && check.result === puzzle.result) {
+      const next = streak + 1;
+      soundEngine.play('combo');
+      setStreak(next);
+      setBestSessionStreak((b) => Math.max(b, next));
+      setFeedback(`¡Exacto! ${puzzle.a} ${formatOpSymbol(op)} ${puzzle.b} = ${puzzle.result}`);
+      setPuzzle(generateEquationPuzzle());
+    } else {
+      soundEngine.play('error');
+      setStreak(0);
+      setFeedback('Operador incorrecto · Racha reiniciada');
+    }
+  };
+
+  return (
+    <div className="bg-[#0F1B33] border border-slate-700/60 rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h3 className="text-lg font-bold text-white">
+            Ecuación Oculta (45s)
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Elige el operador exacto (+, −, ×, ÷) para completar cada igualdad
+            lo más rápido posible.
+          </p>
+        </div>
+        <div className="flex items-center gap-6 font-mono tabular-nums">
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Tiempo
+            </div>
+            <div className="text-2xl font-extrabold text-white">{timeLeft}s</div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Racha
+            </div>
+            <div className="text-2xl font-extrabold text-amber-400">{streak}</div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Récord
+            </div>
+            <div className="text-xl font-extrabold text-cyan-300">
+              {Math.max(stats.equationBestStreak, bestSessionStreak)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {!running ? (
+        <div className="py-8 flex flex-col items-center justify-center gap-4 text-center">
+          {finished ? (
+            <div className="text-2xl font-extrabold text-white">
+              ¡Tiempo! Mejor racha de sesión: {bestSessionStreak} aciertos seguidos
+            </div>
+          ) : (
+            <p className="text-sm text-slate-300 max-w-md">
+              45 segundos de reflejos numéricos: identifica el signo perdido sin
+              fallar para disparar tu racha.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={startSession}
+            className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm uppercase tracking-wide cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>{finished ? 'Repetir 45s' : 'Iniciar Ecuación Oculta'}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6 py-2">
+          <div className="bg-slate-950/80 border border-slate-800 rounded-2xl py-6 px-4 flex items-center justify-center gap-4 font-mono font-black text-3xl sm:text-5xl tabular-nums text-white">
+            <span>{puzzle.a}</span>
+            <span className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-amber-500/20 border-2 border-amber-400 text-amber-300 flex items-center justify-center">
+              ?
+            </span>
+            <span>{puzzle.b}</span>
+            <span className="text-cyan-400">=</span>
+            <span className="text-emerald-300">{puzzle.result}</span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 max-w-md mx-auto">
+            {(['+', '-', '*', '/'] as const).map((op) => (
+              <button
+                key={op}
+                type="button"
+                onClick={() => handleChooseOp(op)}
+                className="min-h-[60px] rounded-2xl bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 border border-slate-700 font-mono font-black text-3xl text-cyan-300 transition-colors cursor-pointer"
+              >
+                {formatOpSymbol(op)}
+              </button>
+            ))}
+          </div>
+
+          {feedback && (
+            <p className="text-center text-xs font-mono font-semibold text-cyan-200">
+              {feedback}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+

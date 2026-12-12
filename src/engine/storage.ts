@@ -14,7 +14,10 @@ export type GameMode =
   | 'maraton'
   | 'cifras'
   | 'letras'
-  | 'ultra_hard';
+  | 'ultra_hard'
+  | 'ruleta_caos'
+  | 'bomba_tiempo'
+  | 'cifras_extremas';
 
 export type StudioThemeId =
   | 'tv_azul'
@@ -99,6 +102,7 @@ export interface AppSettings {
   allowExtraTimeWildcard: boolean;
   extraTimeSeconds: number;
   allowHintsWildcard: boolean;
+  allowPowerUpsWildcard: boolean;
   geminiVerifyDelay: number;
   fastVerdictTransition: boolean;
   autoSubmitOnExactCifras: boolean;
@@ -185,6 +189,10 @@ export interface ChallengeStats {
   mentalBestScore: number;
   ladderBestChain: number;
   familyBestCount: number;
+  feverBestCount: number;
+  enigmaSolvedCount: number;
+  chainBestLength: number;
+  equationBestStreak: number;
 }
 
 export interface PlayerStats {
@@ -202,11 +210,13 @@ export interface PlayerStats {
   currentStreak: number;
   bestStreak: number;
   survivalBestRounds: number;
+  bombaBestScore: number;
   dueloFinalWins: number;
   cpuWins: number;
   cpuLosses: number;
   cpuDraws: number;
   dailyRecords: Record<string, DailyRecord>;
+  claimedDailyMissions: Record<string, string[]>;
   history: RoundHistoryEntry[];
   savedPuzzles: SavedPuzzle[];
   challenges: ChallengeStats;
@@ -333,6 +343,57 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     description: 'Forma una cadena de 6 o más palabras en Escalera Léxica.',
     check: (s) => s.challenges.ladderBestChain >= 6,
   },
+  {
+    id: 'ultra_hard_ace',
+    title: 'Ortografía Implacable',
+    description: 'Puntúa en una ronda de Letras Ultra Hard.',
+    check: (s) =>
+      s.history.some((h) => h.mode === 'ultra_hard' && h.userPoints > 0),
+  },
+  {
+    id: 'ruleta_spinner',
+    title: 'Señor de la Ruleta',
+    description: 'Completa 3 rondas puntuando en Ruleta del Plató.',
+    check: (s) =>
+      s.history.filter((h) => h.mode === 'ruleta_caos' && h.userPoints > 0).length >= 3,
+  },
+  {
+    id: 'bomba_defuser',
+    title: 'Desactivador Letal',
+    description: 'Alcanza al menos 40 puntos en Cuenta Atrás Letal.',
+    check: (s) => s.bombaBestScore >= 40,
+  },
+  {
+    id: 'cifras_extremas_hero',
+    title: 'Titán Numérico',
+    description: 'Consigue una cifra exacta en Cifras Extremas.',
+    check: (s) =>
+      s.history.some((h) => h.mode === 'cifras_extremas' && h.isPerfect),
+  },
+  {
+    id: 'fever_sprinter',
+    title: 'Fiebre de Atril',
+    description: 'Encuentra 8 o más palabras en una sola sesión de Fiebre de Atril.',
+    check: (s) => s.challenges.feverBestCount >= 8,
+  },
+  {
+    id: 'enigma_solver',
+    title: 'Descifrador Enigma 5',
+    description: 'Resuelve 3 retos en Wordle del Plató (Enigma 5).',
+    check: (s) => s.challenges.enigmaSolvedCount >= 3,
+  },
+  {
+    id: 'chain_master',
+    title: 'Cadena Sin Fin',
+    description: 'Encadena 6 o más palabras seguidas en Palabras Encadenadas.',
+    check: (s) => s.challenges.chainBestLength >= 6,
+  },
+  {
+    id: 'equation_genius',
+    title: 'Instinto Operador',
+    description: 'Logra una racha de 5 aciertos en Ecuación Oculta.',
+    check: (s) => s.challenges.equationBestStreak >= 5,
+  },
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -366,6 +427,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   allowExtraTimeWildcard: true,
   extraTimeSeconds: 15,
   allowHintsWildcard: true,
+  allowPowerUpsWildcard: true,
   geminiVerifyDelay: 3,
   fastVerdictTransition: false,
   autoSubmitOnExactCifras: false,
@@ -414,6 +476,10 @@ export const DEFAULT_CHALLENGES: ChallengeStats = {
   mentalBestScore: 0,
   ladderBestChain: 0,
   familyBestCount: 0,
+  feverBestCount: 0,
+  enigmaSolvedCount: 0,
+  chainBestLength: 0,
+  equationBestStreak: 0,
 };
 
 export const DEFAULT_STATS: PlayerStats = {
@@ -431,11 +497,13 @@ export const DEFAULT_STATS: PlayerStats = {
   currentStreak: 0,
   bestStreak: 0,
   survivalBestRounds: 0,
+  bombaBestScore: 0,
   dueloFinalWins: 0,
   cpuWins: 0,
   cpuLosses: 0,
   cpuDraws: 0,
   dailyRecords: {},
+  claimedDailyMissions: {},
   history: [],
   savedPuzzles: [],
   challenges: { ...DEFAULT_CHALLENGES },
@@ -609,6 +677,11 @@ export function loadStats(): PlayerStats {
         parsed.dailyRecords && typeof parsed.dailyRecords === 'object'
           ? parsed.dailyRecords
           : {},
+      claimedDailyMissions:
+        parsed.claimedDailyMissions &&
+        typeof parsed.claimedDailyMissions === 'object'
+          ? parsed.claimedDailyMissions
+          : {},
     };
   } catch {
     return { ...DEFAULT_STATS, challenges: { ...DEFAULT_CHALLENGES } };
@@ -765,6 +838,103 @@ export function saveDailyRecord(
   return { stats: updated, newlyUnlocked };
 }
 
+export interface DailyStudioMission {
+  id: string;
+  title: string;
+  description: string;
+  progress: number;
+  target: number;
+  rewardPoints: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export function getDailyStudioMissions(stats: PlayerStats): DailyStudioMission[] {
+  const todayKey = getTodayDateKey();
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const dayStartMs = startOfDay.getTime();
+  const todayRounds = stats.history.filter((h) => h.timestamp >= dayStartMs);
+  const claimedIds = stats.claimedDailyMissions[todayKey] ?? [];
+
+  const scoredRoundsToday = todayRounds.filter((h) => h.userPoints > 0).length;
+  const exactToday = todayRounds.filter(
+    (h) => h.phase === 'cifras' && h.isPerfect,
+  ).length;
+  const longWordsToday = todayRounds.filter(
+    (h) => h.phase === 'letras' && h.userPoints >= 6,
+  ).length;
+  const dailyDoneToday = stats.dailyRecords[todayKey];
+  const dailyDualDone =
+    dailyDoneToday?.cifrasCompleted && dailyDoneToday?.letrasCompleted ? 1 : 0;
+
+  return [
+    {
+      id: 'm_rounds_3',
+      title: 'Calentamiento en Plató',
+      description: 'Puntúa en 3 rondas distintas hoy.',
+      progress: Math.min(3, scoredRoundsToday),
+      target: 3,
+      rewardPoints: 15,
+      completed: scoredRoundsToday >= 3,
+      claimed: claimedIds.includes('m_rounds_3'),
+    },
+    {
+      id: 'm_exact_1',
+      title: 'Diana Numérica',
+      description: 'Logra al menos 1 Cifra Exacta hoy.',
+      progress: Math.min(1, exactToday),
+      target: 1,
+      rewardPoints: 20,
+      completed: exactToday >= 1,
+      claimed: claimedIds.includes('m_exact_1'),
+    },
+    {
+      id: 'm_word_6',
+      title: 'Vocabulario de 6+ Letras',
+      description: 'Forma una palabra válida de 6 o más letras hoy.',
+      progress: Math.min(1, longWordsToday),
+      target: 1,
+      rewardPoints: 18,
+      completed: longWordsToday >= 1,
+      claimed: claimedIds.includes('m_word_6'),
+    },
+    {
+      id: 'm_daily_both',
+      title: 'Reto Diario Completo',
+      description: 'Completa las dos pruebas del Reto Diario de hoy.',
+      progress: dailyDualDone,
+      target: 1,
+      rewardPoints: 25,
+      completed: dailyDualDone >= 1,
+      claimed: claimedIds.includes('m_daily_both'),
+    },
+  ];
+}
+
+export function claimDailyStudioMission(
+  prev: PlayerStats,
+  missionId: string,
+): { stats: PlayerStats; newlyUnlocked: AchievementDef[]; reward: number } {
+  const todayKey = getTodayDateKey();
+  const missions = getDailyStudioMissions(prev);
+  const targetMission = missions.find((m) => m.id === missionId);
+  if (!targetMission || !targetMission.completed || targetMission.claimed) {
+    return { stats: prev, newlyUnlocked: [], reward: 0 };
+  }
+  const prevClaimed = prev.claimedDailyMissions[todayKey] ?? [];
+  const { updated, newlyUnlocked } = evaluateAchievements({
+    ...prev,
+    totalPoints: prev.totalPoints + targetMission.rewardPoints,
+    claimedDailyMissions: {
+      ...prev.claimedDailyMissions,
+      [todayKey]: [...prevClaimed, missionId],
+    },
+  });
+  saveStats(updated);
+  return { stats: updated, newlyUnlocked, reward: targetMission.rewardPoints };
+}
+
 export function exportHistoryCsv(stats: PlayerStats): void {
   const header = [
     'Fecha',
@@ -841,6 +1011,11 @@ export function normalizeImportedStats(raw: unknown): PlayerStats | null {
     dailyRecords:
       candidate.dailyRecords && typeof candidate.dailyRecords === 'object'
         ? candidate.dailyRecords
+        : {},
+    claimedDailyMissions:
+      candidate.claimedDailyMissions &&
+      typeof candidate.claimedDailyMissions === 'object'
+        ? candidate.claimedDailyMissions
         : {},
   };
   saveStats(merged);

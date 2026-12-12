@@ -1179,6 +1179,56 @@ export async function rematchMultiplayerRoom(roomPin: string): Promise<void> {
   }
 }
 
+export async function updateMultiplayerRoomConfig(
+  roomPin: string,
+  patch: {
+    formatMode?: MultiplayerFormatMode;
+    totalRounds?: number;
+    cifrasSeconds?: number;
+    letrasSeconds?: number;
+    teamMode?: boolean;
+    doubleFinalRound?: boolean;
+    speedBonusEnabled?: boolean;
+  },
+): Promise<void> {
+  try {
+    await mpFetch(`/api/multiplayer/rooms/${roomPin}/config`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  } catch (err) {
+    if (err instanceof MpApiError && !err.isStaticFallbackEligible) {
+      throw err;
+    }
+    const local = getLocalRoomData(roomPin);
+    if (local && local.room.status === 'lobby') {
+      if (patch.formatMode) {
+        local.room.formatMode = patch.formatMode;
+        local.room.roundPhase = resolvePhaseForMode(patch.formatMode, 0);
+      }
+      if (patch.totalRounds !== undefined) {
+        local.room.totalRounds = Math.max(2, Math.min(16, Math.round(patch.totalRounds)));
+      }
+      if (patch.cifrasSeconds !== undefined) {
+        local.room.cifrasSeconds = Math.max(15, Math.min(90, Math.round(patch.cifrasSeconds)));
+      }
+      if (patch.letrasSeconds !== undefined) {
+        local.room.letrasSeconds = Math.max(15, Math.min(90, Math.round(patch.letrasSeconds)));
+      }
+      if (patch.teamMode !== undefined) {
+        local.room.teamMode = patch.teamMode;
+      }
+      if (patch.doubleFinalRound !== undefined) {
+        local.room.doubleFinalRound = patch.doubleFinalRound;
+      }
+      if (patch.speedBonusEnabled !== undefined) {
+        local.room.speedBonusEnabled = patch.speedBonusEnabled;
+      }
+      saveLocalRoomData(roomPin, local);
+    }
+  }
+}
+
 export function subscribeToRoomSnapshot(
   roomPin: string,
   onSnapshot: (snap: RoomSnapshotPayload | null) => void,

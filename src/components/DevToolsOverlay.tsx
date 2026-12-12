@@ -549,6 +549,7 @@ export function DevToolsOverlay({
             cpuLosses: 1,
             cpuDraws: 1,
             challenges: {
+              ...DEFAULT_CHALLENGES,
               anagramSolved: 1,
               anagramBestStreak: 1,
               mentalBestScore: 22,
@@ -612,6 +613,7 @@ export function DevToolsOverlay({
             cpuLosses: 4,
             cpuDraws: 2,
             challenges: {
+              ...DEFAULT_CHALLENGES,
               anagramSolved: 5,
               anagramBestStreak: 4,
               mentalBestScore: 48,
@@ -717,6 +719,7 @@ export function DevToolsOverlay({
             cpuLosses: 5,
             cpuDraws: 3,
             challenges: {
+              ...DEFAULT_CHALLENGES,
               anagramSolved: 24,
               anagramBestStreak: 11,
               mentalBestScore: 95,

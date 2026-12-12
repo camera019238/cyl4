@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { auth, googleProvider } from '../firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
@@ -19,13 +19,24 @@ import {
   signInWithPopup,
   signOut,
   updateProfile,
+  type User as FirebaseUser,
 } from 'firebase/auth';
-import type { PlayerStats } from '../engine/storage';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  sanitizeAvatarColor,
+  sanitizeFontTheme,
+  sanitizeRecordsForFirestore,
+  sanitizeSettingsForFirestore,
+  sanitizeStudioTheme,
+} from '../engine/cloudSync';
+import type { AppSettings, PlayerStats } from '../engine/storage';
 
 export type AvatarColor = 'cyan' | 'amber' | 'emerald' | 'rose' | 'violet';
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'local_only';
 
 export interface StudioAuthUser {
   uid: string;
+  firebaseUid?: string;
   displayName: string;
   email: string;
   photoURL?: string;
@@ -35,6 +46,7 @@ export interface StudioAuthUser {
 
 export interface CloudUserProfile {
   uid: string;
+  firebaseUid?: string;
   displayName: string;
   email: string;
   photoURL?: string;
@@ -54,11 +66,29 @@ export interface PendingEmailVerification {
   lastSentAtMs: number;
 }
 
+export interface CloudHydrationSnapshot {
+  uid: string;
+  seq: number;
+  avatarColor?: AvatarColor;
+  preferences: {
+    avatarColor?: AvatarColor;
+    studioTheme?: unknown;
+    fontTheme?: unknown;
+    settings?: Record<string, unknown>;
+  } | null;
+  records: Record<string, unknown> | null;
+}
+
 interface AuthContextValue {
   user: StudioAuthUser | null;
   profile: CloudUserProfile | null;
   authReady: boolean;
   isVerified: boolean;
+  firebaseUid: string | null;
+  cloudSyncStatus: CloudSyncStatus;
+  lastCloudSyncAt: number | null;
+  cloudSyncError: string | null;
+  cloudHydrationData: CloudHydrationSnapshot | null;
   pendingEmailVerification: PendingEmailVerification | null;
   signInQuick: (displayName: string, avatarColor?: AvatarColor) => Promise<void>;
   signInWithEmail: (
@@ -80,6 +110,19 @@ interface AuthContextValue {
   syncStatsToCloud: (
     stats: PlayerStats,
     incrementMultiplayerWin?: boolean,
+  ) => Promise<void>;
+  syncPreferencesToCloud: (
+    settings: AppSettings,
+    avatarColorOverride?: AvatarColor,
+  ) => Promise<void>;
+  syncRecordsToCloud: (stats: PlayerStats) => Promise<void>;
+  resetCloudData: (
+    freshSettings: AppSettings,
+    freshStats: PlayerStats,
+  ) => Promise<void>;
+  forceSyncNow: (
+    settings: AppSettings,
+    stats: PlayerStats,
   ) => Promise<void>;
 }
 
@@ -210,6 +253,7 @@ function normalizeProvider(p?: string): 'email' | 'quick' | 'google' {
 function profileToAuthUser(p: CloudUserProfile): StudioAuthUser {
   return {
     uid: p.uid,
+    firebaseUid: p.firebaseUid,
     displayName: p.displayName,
     email: p.email,
     photoURL: p.photoURL,
@@ -225,21 +269,36 @@ function pickAvatarColor(seed: string): AvatarColor {
   return list[sum % list.length];
 }
 
+function toInt(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val)
+    ? Math.max(0, Math.round(val))
+    : 0;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<StudioAuthUser | null>(null);
   const [profile, setProfile] = useState<CloudUserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudHydrationData, setCloudHydrationData] =
+    useState<CloudHydrationSnapshot | null>(null);
   const [pendingEmailVerification, setPendingEmailVerification] =
     useState<PendingEmailVerification | null>(null);
 
   const authFlowBusyRef = useRef(false);
   const currentProviderRef = useRef<'email' | 'quick' | 'google' | null>(null);
+  const hydrationSeqRef = useRef(0);
+  const activeAvatarColorRef = useRef<AvatarColor>('cyan');
 
   const applySession = useCallback(
     (token: string, nextProfile: CloudUserProfile) => {
       inMemoryAuthToken = token;
       inMemoryUserUid = nextProfile.uid;
       currentProviderRef.current = normalizeProvider(nextProfile.provider);
+      activeAvatarColorRef.current = sanitizeAvatarColor(nextProfile.avatarColor);
       setPendingEmailVerification(null);
       setProfile(nextProfile);
       setUser(profileToAuthUser(nextProfile));
@@ -247,8 +306,202 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const ensureFirestoreUserDoc = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      hint?: {
+        displayName?: string;
+        email?: string;
+        photoURL?: string;
+        avatarColor?: AvatarColor;
+        totalPoints?: number;
+        roundsPlayed?: number;
+        gamesPlayed?: number;
+        exactCifrasCount?: number;
+        longestWord?: string;
+        multiplayerWins?: number;
+      },
+    ): Promise<Record<string, unknown> | null> => {
+      const uid = fbUser.uid;
+      const userPath = `users/${uid}`;
+      const userRef = doc(db, 'users', uid);
+
+      let existingData: Record<string, unknown> | null = null;
+      try {
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          existingData = snap.data() as Record<string, unknown>;
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, userPath);
+      }
+
+      const safeDisplayName = (
+        hint?.displayName ||
+        fbUser.displayName ||
+        (fbUser.email ? fbUser.email.split('@')[0] : '') ||
+        'Concursante'
+      )
+        .trim()
+        .slice(0, 40);
+
+      const safeEmail = (
+        hint?.email ||
+        fbUser.email ||
+        `${uid}@concursante.firebase`
+      )
+        .trim()
+        .toLowerCase()
+        .slice(0, 160);
+
+      const safePhoto =
+        typeof (hint?.photoURL || fbUser.photoURL) === 'string' &&
+        (hint?.photoURL || fbUser.photoURL)!.length > 0
+          ? (hint?.photoURL || fbUser.photoURL)!.slice(0, 512)
+          : undefined;
+
+      if (!existingData) {
+        const createPayload: Record<string, unknown> = {
+          uid,
+          displayName: safeDisplayName || 'Concursante',
+          email: safeEmail.length >= 3 ? safeEmail : `${uid}@user.local`,
+          avatarColor: sanitizeAvatarColor(
+            hint?.avatarColor ?? pickAvatarColor(uid),
+          ),
+          totalPoints: toInt(hint?.totalPoints),
+          roundsPlayed: toInt(hint?.roundsPlayed),
+          gamesPlayed: toInt(hint?.gamesPlayed),
+          exactCifrasCount: toInt(hint?.exactCifrasCount),
+          longestWord: String(hint?.longestWord ?? '').slice(0, 24),
+          multiplayerWins: toInt(hint?.multiplayerWins),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (safePhoto) {
+          createPayload.photoURL = safePhoto;
+        }
+        try {
+          await setDoc(userRef, createPayload);
+          return createPayload;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, userPath);
+        }
+      }
+
+      const updateFields: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (safeDisplayName && safeDisplayName !== existingData.displayName) {
+        updateFields.displayName = safeDisplayName;
+      }
+      if (safePhoto && safePhoto !== existingData.photoURL) {
+        updateFields.photoURL = safePhoto;
+      }
+      if (Object.keys(updateFields).length > 1) {
+        try {
+          await updateDoc(userRef, updateFields);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, userPath);
+        }
+      }
+      return existingData;
+    },
+    [],
+  );
+
+  const hydrateCloudAccount = useCallback(
+    async (fbUser: FirebaseUser, currentProfile: CloudUserProfile) => {
+      const uid = fbUser.uid;
+      setFirebaseUid(uid);
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+
+      try {
+        const userDocData = await ensureFirestoreUserDoc(fbUser, currentProfile);
+        const prefPath = `users/${uid}/preferences/current`;
+        const recPath = `users/${uid}/records/summary`;
+        const prefRef = doc(db, 'users', uid, 'preferences', 'current');
+        const recRef = doc(db, 'users', uid, 'records', 'summary');
+
+        let prefSnapData: Record<string, unknown> | null = null;
+        try {
+          const prefSnap = await getDoc(prefRef);
+          if (prefSnap.exists()) {
+            prefSnapData = prefSnap.data() as Record<string, unknown>;
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, prefPath);
+        }
+
+        let recSnapData: Record<string, unknown> | null = null;
+        try {
+          const recSnap = await getDoc(recRef);
+          if (recSnap.exists()) {
+            recSnapData = recSnap.data() as Record<string, unknown>;
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, recPath);
+        }
+
+        const cloudAvatar = prefSnapData?.avatarColor
+          ? sanitizeAvatarColor(prefSnapData.avatarColor)
+          : userDocData?.avatarColor
+            ? sanitizeAvatarColor(userDocData.avatarColor)
+            : currentProfile.avatarColor;
+
+        activeAvatarColorRef.current = cloudAvatar;
+        setProfile((prev) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            firebaseUid: uid,
+            avatarColor: cloudAvatar,
+            multiplayerWins: Math.max(
+              prev.multiplayerWins,
+              toInt(userDocData?.multiplayerWins),
+            ),
+          };
+          setUser(profileToAuthUser(next));
+          return next;
+        });
+
+        hydrationSeqRef.current += 1;
+        setCloudHydrationData({
+          uid,
+          seq: hydrationSeqRef.current,
+          avatarColor: cloudAvatar,
+          preferences: prefSnapData
+            ? {
+                avatarColor: prefSnapData.avatarColor
+                  ? sanitizeAvatarColor(prefSnapData.avatarColor)
+                  : undefined,
+                studioTheme: prefSnapData.studioTheme,
+                fontTheme: prefSnapData.fontTheme,
+                settings:
+                  prefSnapData.settings && typeof prefSnapData.settings === 'object'
+                    ? (prefSnapData.settings as Record<string, unknown>)
+                    : undefined,
+              }
+            : null,
+          records: recSnapData,
+        });
+        setCloudSyncStatus('synced');
+        setLastCloudSyncAt(Date.now());
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo cargar tu progreso de Firebase.';
+        setCloudSyncStatus('error');
+        setCloudSyncError(msg);
+      }
+    },
+    [ensureFirestoreUserDoc],
+  );
+
   const exchangeFirebaseSessionWithBackend = useCallback(
     async (params: {
+      fbUser: FirebaseUser;
       idToken: string;
       accessToken?: string | null;
       fbUid: string;
@@ -287,6 +540,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      let activeProfile: CloudUserProfile;
       try {
         const res = await apiAuthRequest<{
           token: string;
@@ -298,14 +552,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             accessToken: params.accessToken ?? undefined,
           }),
         });
-        const mergedProfile: CloudUserProfile = {
+        activeProfile = {
           ...res.profile,
+          firebaseUid: params.fbUid,
           provider: normalizeProvider(res.profile.provider ?? providerHint),
           photoURL: res.profile.photoURL || enrichedPhoto,
           displayName: res.profile.displayName || enrichedName || 'Concursante',
           email: res.profile.email || enrichedEmail,
         };
-        applySession(res.token, mergedProfile);
+        applySession(res.token, activeProfile);
       } catch (err) {
         if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
           throw err;
@@ -319,8 +574,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           enrichedName ||
           (enrichedEmail ? enrichedEmail.split('@')[0] : '') ||
           'Concursante';
-        const verifiedProfile: CloudUserProfile = {
+        activeProfile = {
           uid,
+          firebaseUid: params.fbUid,
           displayName: finalName.slice(0, 40),
           email: enrichedEmail,
           photoURL: enrichedPhoto,
@@ -334,10 +590,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           multiplayerWins: 0,
         };
         const token = `cf_tok::${uid}::${Date.now()}`;
-        applySession(token, verifiedProfile);
+        applySession(token, activeProfile);
       }
+
+      await hydrateCloudAccount(params.fbUser, activeProfile);
     },
-    [applySession],
+    [applySession, hydrateCloudAccount],
   );
 
   // Clean legacy persisted storage and subscribe to Firebase Auth state
@@ -361,6 +619,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             inMemoryAuthToken = null;
             inMemoryUserUid = null;
             currentProviderRef.current = null;
+            setFirebaseUid(null);
+            setCloudSyncStatus('idle');
+            setCloudHydrationData(null);
             setUser(null);
             setProfile(null);
             setPendingEmailVerification((prev) => ({
@@ -378,6 +639,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           try {
             const idToken = await fbUser.getIdToken();
             await exchangeFirebaseSessionWithBackend({
+              fbUser,
               idToken,
               accessToken: inMemoryGoogleAccessToken,
               fbUid: fbUser.uid,
@@ -398,6 +660,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         inMemoryGoogleAccessToken = null;
         inMemoryUserUid = null;
         currentProviderRef.current = null;
+        setFirebaseUid(null);
+        setCloudSyncStatus('idle');
+        setCloudHydrationData(null);
         setPendingEmailVerification(null);
         setUser(null);
         setProfile(null);
@@ -413,6 +678,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const cleanName =
         displayName.trim() ||
         `Invitado #${Math.floor(1000 + Math.random() * 9000)}`;
+      setFirebaseUid(null);
+      setCloudSyncStatus('local_only');
+      setCloudSyncError(null);
+      setCloudHydrationData(null);
       try {
         const res = await apiAuthRequest<{
           token: string;
@@ -426,7 +695,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof AuthRequestError && !err.isStaticFallbackEligible) {
           throw err;
         }
-        // Fallback for static hosts / 405 Method Not Allowed
         const uid = `usr_qck_${Date.now().toString(36)}`;
         const localProfile: CloudUserProfile = {
           uid,
@@ -484,6 +752,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         inMemoryAuthToken = null;
         inMemoryUserUid = null;
         currentProviderRef.current = null;
+        setFirebaseUid(null);
+        setCloudSyncStatus('idle');
+        setCloudHydrationData(null);
         setUser(null);
         setProfile(null);
         setPendingEmailVerification({
@@ -527,6 +798,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           inMemoryAuthToken = null;
           inMemoryUserUid = null;
           currentProviderRef.current = null;
+          setFirebaseUid(null);
+          setCloudSyncStatus('idle');
+          setCloudHydrationData(null);
           setUser(null);
           setProfile(null);
           setPendingEmailVerification({
@@ -539,6 +813,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         const idToken = await cred.user.getIdToken(true);
         await exchangeFirebaseSessionWithBackend({
+          fbUser: cred.user,
           idToken,
           accessToken: null,
           fbUid: cred.user.uid,
@@ -572,6 +847,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const idToken = await current.getIdToken(true);
       await exchangeFirebaseSessionWithBackend({
+        fbUser: current,
         idToken,
         accessToken: null,
         fbUid: current.uid,
@@ -638,6 +914,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const idToken = await fbUser.getIdToken();
 
       await exchangeFirebaseSessionWithBackend({
+        fbUser,
         idToken,
         accessToken: inMemoryGoogleAccessToken,
         fbUid: fbUser.uid,
@@ -658,46 +935,345 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     inMemoryGoogleAccessToken = null;
     inMemoryUserUid = null;
     currentProviderRef.current = null;
+    setFirebaseUid(null);
+    setCloudSyncStatus('idle');
+    setLastCloudSyncAt(null);
+    setCloudSyncError(null);
+    setCloudHydrationData(null);
     setPendingEmailVerification(null);
     setUser(null);
     setProfile(null);
     await signOut(auth).catch(() => {});
   }, []);
 
-  const updateAvatarColor = useCallback(
-    async (color: AvatarColor) => {
-      setProfile((prev) => {
-        if (!prev) return prev;
-        const next = { ...prev, avatarColor: color };
-        setUser(profileToAuthUser(next));
-        return next;
-      });
-      if (!inMemoryAuthToken) return;
+  const writePreferencesDoc = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      settings: AppSettings,
+      avatarColor: AvatarColor,
+    ) => {
+      const uid = fbUser.uid;
+      const prefPath = `users/${uid}/preferences/current`;
+      const prefRef = doc(db, 'users', uid, 'preferences', 'current');
+      await ensureFirestoreUserDoc(fbUser, { avatarColor });
+
+      let exists = false;
       try {
-        const res = await apiAuthRequest<{ profile: CloudUserProfile }>(
-          '/api/auth/profile',
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ avatarColor: color }),
-          },
-        );
-        setProfile((prev) => {
-          const merged: CloudUserProfile = {
-            ...res.profile,
-            photoURL: res.profile.photoURL || prev?.photoURL,
-          };
-          setUser(profileToAuthUser(merged));
-          return merged;
-        });
-      } catch {
-        // Already updated optimistically in memory for static/offline fallback
+        const snap = await getDoc(prefRef);
+        exists = snap.exists();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, prefPath);
+      }
+
+      const mutablePayload = {
+        avatarColor: sanitizeAvatarColor(avatarColor),
+        studioTheme: sanitizeStudioTheme(settings.studioTheme),
+        fontTheme: sanitizeFontTheme(settings.fontTheme),
+        settings: sanitizeSettingsForFirestore(settings),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (exists) {
+        try {
+          await updateDoc(prefRef, mutablePayload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, prefPath);
+        }
+      } else {
+        try {
+          await setDoc(prefRef, {
+            uid,
+            ...mutablePayload,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, prefPath);
+        }
       }
     },
-    [],
+    [ensureFirestoreUserDoc],
+  );
+
+  const writeRecordsDoc = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      stats: PlayerStats,
+      incrementMultiplayerWin = false,
+    ) => {
+      const uid = fbUser.uid;
+      const recPath = `users/${uid}/records/summary`;
+      const recRef = doc(db, 'users', uid, 'records', 'summary');
+      const userPath = `users/${uid}`;
+      const userRef = doc(db, 'users', uid);
+
+      const userDoc = await ensureFirestoreUserDoc(fbUser);
+      const sanitized = sanitizeRecordsForFirestore(stats, uid);
+
+      let exists = false;
+      try {
+        const snap = await getDoc(recRef);
+        exists = snap.exists();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, recPath);
+      }
+
+      if (exists) {
+        const updatePayload: Record<string, unknown> = { ...sanitized };
+        delete updatePayload.uid;
+        updatePayload.updatedAt = serverTimestamp();
+        try {
+          await updateDoc(recRef, updatePayload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, recPath);
+        }
+      } else {
+        try {
+          await setDoc(recRef, {
+            ...sanitized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, recPath);
+        }
+      }
+
+      const nextMultiWins =
+        toInt(userDoc?.multiplayerWins) + (incrementMultiplayerWin ? 1 : 0);
+      try {
+        await updateDoc(userRef, {
+          totalPoints: toInt(stats.totalPoints),
+          roundsPlayed: toInt(stats.roundsPlayed),
+          gamesPlayed: toInt(stats.gamesPlayed),
+          exactCifrasCount: toInt(stats.exactCifrasCount),
+          longestWord: String(stats.longestWord || '').slice(0, 24),
+          multiplayerWins: nextMultiWins,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, userPath);
+      }
+    },
+    [ensureFirestoreUserDoc],
+  );
+
+  const updateAvatarColor = useCallback(async (color: AvatarColor) => {
+    const cleanColor = sanitizeAvatarColor(color);
+    activeAvatarColorRef.current = cleanColor;
+    setProfile((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, avatarColor: cleanColor };
+      setUser(profileToAuthUser(next));
+      return next;
+    });
+
+    const fbUser = auth.currentUser;
+    if (
+      fbUser &&
+      (fbUser.emailVerified ||
+        fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+    ) {
+      const uid = fbUser.uid;
+      const userRef = doc(db, 'users', uid);
+      const prefRef = doc(db, 'users', uid, 'preferences', 'current');
+      try {
+        await updateDoc(userRef, {
+          avatarColor: cleanColor,
+          updatedAt: serverTimestamp(),
+        });
+        const prefSnap = await getDoc(prefRef);
+        if (prefSnap.exists()) {
+          await updateDoc(prefRef, {
+            avatarColor: cleanColor,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+        } catch (handled) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(
+            handled instanceof Error ? handled.message : 'Error guardando color.',
+          );
+        }
+      }
+    }
+
+    if (!inMemoryAuthToken) return;
+    try {
+      const res = await apiAuthRequest<{ profile: CloudUserProfile }>(
+        '/api/auth/profile',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ avatarColor: cleanColor }),
+        },
+      );
+      setProfile((prev) => {
+        const merged: CloudUserProfile = {
+          ...res.profile,
+          firebaseUid: prev?.firebaseUid,
+          photoURL: res.profile.photoURL || prev?.photoURL,
+        };
+        setUser(profileToAuthUser(merged));
+        return merged;
+      });
+    } catch {
+      // Already updated optimistically in memory / Firestore
+    }
+  }, []);
+
+  const syncPreferencesToCloud = useCallback(
+    async (settings: AppSettings, avatarColorOverride?: AvatarColor) => {
+      const fbUser = auth.currentUser;
+      if (
+        !fbUser ||
+        (!fbUser.emailVerified &&
+          !fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+      ) {
+        return;
+      }
+      const chosenColor = sanitizeAvatarColor(
+        avatarColorOverride ?? profile?.avatarColor ?? activeAvatarColorRef.current,
+      );
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        await writePreferencesDoc(fbUser, settings, chosenColor);
+        setCloudSyncStatus('synced');
+        setLastCloudSyncAt(Date.now());
+      } catch (err) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron sincronizar tus preferencias.',
+        );
+      }
+    },
+    [profile?.avatarColor, writePreferencesDoc],
+  );
+
+  const syncRecordsToCloud = useCallback(
+    async (stats: PlayerStats) => {
+      const fbUser = auth.currentUser;
+      if (
+        !fbUser ||
+        (!fbUser.emailVerified &&
+          !fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+      ) {
+        return;
+      }
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        await writeRecordsDoc(fbUser, stats, false);
+        setCloudSyncStatus('synced');
+        setLastCloudSyncAt(Date.now());
+      } catch (err) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron sincronizar tus récords.',
+        );
+      }
+    },
+    [writeRecordsDoc],
+  );
+
+  const resetCloudData = useCallback(
+    async (freshSettings: AppSettings, freshStats: PlayerStats) => {
+      const fbUser = auth.currentUser;
+      if (
+        !fbUser ||
+        (!fbUser.emailVerified &&
+          !fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+      ) {
+        return;
+      }
+      const chosenColor = sanitizeAvatarColor(
+        profile?.avatarColor ?? activeAvatarColorRef.current,
+      );
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        await Promise.all([
+          writePreferencesDoc(fbUser, freshSettings, chosenColor),
+          writeRecordsDoc(fbUser, freshStats, false),
+        ]);
+        setCloudSyncStatus('synced');
+        setLastCloudSyncAt(Date.now());
+      } catch (err) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo reiniciar la copia en Firebase.',
+        );
+      }
+    },
+    [profile?.avatarColor, writePreferencesDoc, writeRecordsDoc],
+  );
+
+  const forceSyncNow = useCallback(
+    async (settings: AppSettings, stats: PlayerStats) => {
+      const fbUser = auth.currentUser;
+      if (
+        !fbUser ||
+        (!fbUser.emailVerified &&
+          !fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+      ) {
+        return;
+      }
+      const chosenColor = sanitizeAvatarColor(
+        profile?.avatarColor ?? activeAvatarColorRef.current,
+      );
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        await Promise.all([
+          writePreferencesDoc(fbUser, settings, chosenColor),
+          writeRecordsDoc(fbUser, stats, false),
+        ]);
+        setCloudSyncStatus('synced');
+        setLastCloudSyncAt(Date.now());
+      } catch (err) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Error sincronizando con Firebase.',
+        );
+      }
+    },
+    [profile?.avatarColor, writePreferencesDoc, writeRecordsDoc],
   );
 
   const syncStatsToCloud = useCallback(
     async (stats: PlayerStats, incrementMultiplayerWin = false) => {
+      const fbUser = auth.currentUser;
+      if (
+        fbUser &&
+        (fbUser.emailVerified ||
+          fbUser.providerData.some((p) => p?.providerId === 'google.com'))
+      ) {
+        setCloudSyncStatus('syncing');
+        setCloudSyncError(null);
+        try {
+          await writeRecordsDoc(fbUser, stats, incrementMultiplayerWin);
+          setCloudSyncStatus('synced');
+          setLastCloudSyncAt(Date.now());
+        } catch (err) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo guardar en Firebase.',
+          );
+        }
+      }
+
       if (!inMemoryAuthToken || !profile) return;
       try {
         const res = await apiAuthRequest<{ profile: CloudUserProfile }>(
@@ -716,10 +1292,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
         setProfile((prev) => ({
           ...res.profile,
+          firebaseUid: prev?.firebaseUid,
           photoURL: res.profile.photoURL || prev?.photoURL,
         }));
       } catch {
-        // Offline / static host fallback
         setProfile((prev) =>
           prev
             ? {
@@ -737,7 +1313,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [profile],
+    [profile, writeRecordsDoc],
   );
 
   const value = useMemo<AuthContextValue>(
@@ -746,6 +1322,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       authReady,
       isVerified: Boolean(user),
+      firebaseUid,
+      cloudSyncStatus,
+      lastCloudSyncAt,
+      cloudSyncError,
+      cloudHydrationData,
       pendingEmailVerification,
       signInQuick,
       signInWithEmail,
@@ -758,11 +1339,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       updateAvatarColor,
       syncStatsToCloud,
+      syncPreferencesToCloud,
+      syncRecordsToCloud,
+      resetCloudData,
+      forceSyncNow,
     }),
     [
       user,
       profile,
       authReady,
+      firebaseUid,
+      cloudSyncStatus,
+      lastCloudSyncAt,
+      cloudSyncError,
+      cloudHydrationData,
       pendingEmailVerification,
       signInQuick,
       signInWithEmail,
@@ -775,6 +1365,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       updateAvatarColor,
       syncStatsToCloud,
+      syncPreferencesToCloud,
+      syncRecordsToCloud,
+      resetCloudData,
+      forceSyncNow,
     ],
   );
 

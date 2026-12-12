@@ -1978,6 +1978,68 @@ async function startServer() {
     },
   );
 
+  app.patch(
+    '/api/multiplayer/rooms/:pin/config',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const pin = String(req.params.pin ?? '').replace(/\D/g, '').slice(0, 6);
+      const room = studioStore.rooms[pin];
+      if (!room) {
+        res.status(404).json({ error: 'Sala no encontrada.' });
+        return;
+      }
+      if (room.hostUid !== user.uid) {
+        res.status(403).json({ error: 'Solo el anfitrión puede cambiar el modo de la sala.' });
+        return;
+      }
+      if (room.status !== 'lobby') {
+        res.status(409).json({ error: 'Solo puedes cambiar el modo mientras la sala está en espera.' });
+        return;
+      }
+      normalizeStoredRoomDefaults(room);
+      const body = (req.body ?? {}) as {
+        formatMode?: unknown;
+        totalRounds?: unknown;
+        cifrasSeconds?: unknown;
+        letrasSeconds?: unknown;
+        teamMode?: unknown;
+        doubleFinalRound?: unknown;
+        speedBonusEnabled?: unknown;
+      };
+      if (
+        body.formatMode === 'alterno' ||
+        body.formatMode === 'cifras' ||
+        body.formatMode === 'letras'
+      ) {
+        room.formatMode = body.formatMode;
+        room.roundPhase = resolveRoundPhaseForMode(room.formatMode, 0);
+      }
+      if (body.totalRounds !== undefined) {
+        room.totalRounds = clampServerInt(body.totalRounds, 2, 16, room.totalRounds);
+      }
+      if (body.cifrasSeconds !== undefined) {
+        room.cifrasSeconds = clampServerInt(body.cifrasSeconds, 15, 90, room.cifrasSeconds);
+      }
+      if (body.letrasSeconds !== undefined) {
+        room.letrasSeconds = clampServerInt(body.letrasSeconds, 15, 90, room.letrasSeconds);
+      }
+      if (typeof body.teamMode === 'boolean') {
+        room.teamMode = body.teamMode;
+      }
+      if (typeof body.doubleFinalRound === 'boolean') {
+        room.doubleFinalRound = body.doubleFinalRound;
+      }
+      if (typeof body.speedBonusEnabled === 'boolean') {
+        room.speedBonusEnabled = body.speedBonusEnabled;
+      }
+      room.updatedAt = Date.now();
+      schedulePersistStore();
+      broadcastRoomUpdate(pin);
+      res.json(buildRoomSnapshotForUser(room, user.uid));
+    },
+  );
+
   app.post(
     '/api/multiplayer/rooms/:pin/rematch',
     requireAuth,

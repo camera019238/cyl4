@@ -95,6 +95,35 @@ function canSubmitAnswer(
   return data.roundIndex === room.roundIndex;
 }
 
+function canWritePreferences(
+  auth: MockAuth | null,
+  userId: string,
+  prefId: string,
+  data: Record<string, unknown>,
+): boolean {
+  if (!auth || !auth.emailVerified) return false;
+  if (!VALID_ID.test(userId) || auth.uid !== userId || prefId !== 'current') return false;
+  const allowedKeys = [
+    'uid', 'avatarColor', 'studioTheme', 'fontTheme', 'settings', 'createdAt', 'updatedAt',
+  ];
+  return (
+    Object.keys(data).every((k) => allowedKeys.includes(k)) &&
+    data.uid === auth.uid
+  );
+}
+
+function canWriteRecords(
+  auth: MockAuth | null,
+  userId: string,
+  recordId: string,
+  data: Record<string, unknown>,
+): boolean {
+  if (!auth || !auth.emailVerified) return false;
+  if (!VALID_ID.test(userId) || auth.uid !== userId || recordId !== 'summary') return false;
+  if (Array.isArray(data.history) && data.history.length > 30) return false;
+  return data.uid === auth.uid;
+}
+
 export function runDirtyDozenChecks(): number {
   const attacker: MockAuth = { uid: 'attacker_1', emailVerified: true };
   const unverified: MockAuth = { uid: 'u1', emailVerified: false };
@@ -118,6 +147,8 @@ export function runDirtyDozenChecks(): number {
   assertDenied('10. Forged Submission For Another Player', canSubmitAnswer(attacker, hostRoom, '0_victim', { uid: 'attacker_1', roundIndex: 0 }));
   assertDenied('11. Late Submission After Round Closed', canSubmitAnswer(attacker, { ...hostRoom, status: 'round_results' }, '0_attacker_1', { uid: 'attacker_1', roundIndex: 0 }));
   assertDenied('12. Resource Poisoning via Oversized String / Invalid ID', canJoinRoom(attacker, '482915', 'attacker_1', { uid: 'attacker_1', displayName: 'A'.repeat(64), score: 0, lastRoundPoints: 0, streak: 0 }));
+  assertDenied('13. Shadow Field in Preferences', canWritePreferences(attacker, 'attacker_1', 'current', { uid: 'attacker_1', isOfficialAdmin: true }));
+  assertDenied('14. Cross-User Records Write / Oversized History', canWriteRecords(attacker, 'victim_1', 'summary', { uid: 'attacker_1', history: Array(35).fill({}) }));
 
-  return 12;
+  return 14;
 }

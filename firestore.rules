@@ -35,6 +35,17 @@ service cloud.firestore {
       return c in ['cyan', 'amber', 'emerald', 'rose', 'violet'];
     }
 
+    function isValidStudioTheme(t) {
+      return t in [
+        'tv_azul', 'galaxia_oro', 'esmeralda', 'carmesi',
+        'neon_cyber', 'matrix_phos', 'amatista_real', 'eclipse_solar'
+      ];
+    }
+
+    function isValidFontTheme(f) {
+      return f in ['jakarta_puro', 'plato_mix', 'vanguardia_syne', 'gala_editorial', 'clasico_tv'];
+    }
+
     // Entity Validation Blueprints
     function isValidUser(data, userId) {
       return data.keys().hasAll([
@@ -62,6 +73,80 @@ service cloud.firestore {
         && data.exactCifrasCount is int && data.exactCifrasCount >= 0
         && data.longestWord is string && data.longestWord.size() <= 24
         && data.multiplayerWins is int && data.multiplayerWins >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'avatarColor', 'studioTheme', 'fontTheme', 'settings', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'avatarColor', 'studioTheme', 'fontTheme', 'settings', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidColor(data.avatarColor)
+        && isValidStudioTheme(data.studioTheme)
+        && isValidFontTheme(data.fontTheme)
+        && data.settings is map
+        && data.settings.keys().size() <= 96
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserRecords(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'gamesPlayed', 'roundsPlayed', 'totalPoints',
+          'exactCifrasCount', 'approxCifrasCount', 'cifrasRounds', 'letrasRounds',
+          'validLetrasCount', 'longestWord', 'topWords', 'wordLengthCounts',
+          'currentStreak', 'bestStreak', 'survivalBestRounds', 'bombaBestScore',
+          'dueloFinalWins', 'cpuWins', 'cpuLosses', 'cpuDraws',
+          'dailyRecords', 'claimedDailyMissions', 'history', 'savedPuzzles',
+          'challenges', 'unlockedAchievements', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'gamesPlayed', 'roundsPlayed', 'totalPoints',
+          'exactCifrasCount', 'approxCifrasCount', 'cifrasRounds', 'letrasRounds',
+          'validLetrasCount', 'longestWord', 'topWords', 'wordLengthCounts',
+          'currentStreak', 'bestStreak', 'survivalBestRounds', 'bombaBestScore',
+          'dueloFinalWins', 'cpuWins', 'cpuLosses', 'cpuDraws',
+          'dailyRecords', 'claimedDailyMissions', 'history', 'savedPuzzles',
+          'challenges', 'unlockedAchievements', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.gamesPlayed is int && data.gamesPlayed >= 0
+        && data.roundsPlayed is int && data.roundsPlayed >= 0
+        && data.totalPoints is int && data.totalPoints >= 0
+        && data.exactCifrasCount is int && data.exactCifrasCount >= 0
+        && data.approxCifrasCount is int && data.approxCifrasCount >= 0
+        && data.cifrasRounds is int && data.cifrasRounds >= 0
+        && data.letrasRounds is int && data.letrasRounds >= 0
+        && data.validLetrasCount is int && data.validLetrasCount >= 0
+        && data.longestWord is string && data.longestWord.size() <= 24
+        && data.topWords is list && data.topWords.size() <= 14
+        && (data.topWords.size() == 0 || (data.topWords[0] is string && data.topWords[0].size() <= 24))
+        && data.wordLengthCounts is map && data.wordLengthCounts.keys().size() <= 20
+        && data.currentStreak is int && data.currentStreak >= 0
+        && data.bestStreak is int && data.bestStreak >= 0
+        && data.survivalBestRounds is int && data.survivalBestRounds >= 0
+        && data.bombaBestScore is int && data.bombaBestScore >= 0
+        && data.dueloFinalWins is int && data.dueloFinalWins >= 0
+        && data.cpuWins is int && data.cpuWins >= 0
+        && data.cpuLosses is int && data.cpuLosses >= 0
+        && data.cpuDraws is int && data.cpuDraws >= 0
+        && data.dailyRecords is map && data.dailyRecords.keys().size() <= 60
+        && data.claimedDailyMissions is map && data.claimedDailyMissions.keys().size() <= 60
+        && data.history is list && data.history.size() <= 30
+        && (data.history.size() == 0 || data.history[0] is map)
+        && data.savedPuzzles is list && data.savedPuzzles.size() <= 30
+        && (data.savedPuzzles.size() == 0 || data.savedPuzzles[0] is map)
+        && data.challenges is map && data.challenges.keys().size() <= 16
+        && data.unlockedAchievements is list && data.unlockedAchievements.size() <= 40
+        && (data.unlockedAchievements.size() == 0 || (data.unlockedAchievements[0] is string && data.unlockedAchievements[0].size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -178,6 +263,90 @@ service cloud.firestore {
           'exactCifrasCount', 'longestWord', 'multiplayerWins', 'updatedAt'
         ]);
       allow delete: if false;
+
+      // /users/{userId}/preferences/{prefId}
+      match /preferences/{prefId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'current'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'current'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'current'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'avatarColor', 'studioTheme', 'fontTheme', 'settings', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'current'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // /users/{userId}/records/{recordId}
+      match /records/{recordId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && recordId == 'summary'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && recordId == 'summary'
+          && isOwner(userId)
+          && isValidUserRecords(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && recordId == 'summary'
+          && isOwner(userId)
+          && isValidUserRecords(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'gamesPlayed', 'roundsPlayed', 'totalPoints',
+            'exactCifrasCount', 'approxCifrasCount', 'cifrasRounds', 'letrasRounds',
+            'validLetrasCount', 'longestWord', 'topWords', 'wordLengthCounts',
+            'currentStreak', 'bestStreak', 'survivalBestRounds', 'bombaBestScore',
+            'dueloFinalWins', 'cpuWins', 'cpuLosses', 'cpuDraws',
+            'dailyRecords', 'claimedDailyMissions', 'history', 'savedPuzzles',
+            'challenges', 'unlockedAchievements', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && recordId == 'summary'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
     }
 
     // /rooms/{roomPin} — Kahoot-Style Multiplayer Rooms

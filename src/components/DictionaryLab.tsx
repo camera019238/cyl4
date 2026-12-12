@@ -5,6 +5,7 @@ import {
   CircleCheck,
   CircleX,
   GitBranch,
+  Play,
   Search,
   Shuffle,
   Sparkles,
@@ -21,14 +22,19 @@ import {
   normalizeWord,
   type RackWordMatch,
 } from '../engine/dictionary';
-import { solveRackViaApi, verifyWordViaApi } from '../engine/letrasApi';
+import { verifyWordViaApi, solveRackViaApi } from '../engine/letrasApi';
 import { soundEngine } from '../engine/sound';
+import type { SavedPuzzle } from '../engine/storage';
 
 interface DictionaryLabProps {
   dictStats: DictionaryStats;
+  onPlayCustomPuzzle?: (puzzle: SavedPuzzle) => void;
 }
 
-export function DictionaryLab({ dictStats }: DictionaryLabProps) {
+export function DictionaryLab({
+  dictStats,
+  onPlayCustomPuzzle,
+}: DictionaryLabProps) {
   const [wordQuery, setWordQuery] = useState('');
   const [verifyingWord, setVerifyingWord] = useState(false);
   const [validation, setValidation] = useState<{
@@ -58,15 +64,24 @@ export function DictionaryLab({ dictStats }: DictionaryLabProps) {
 
   const [familyInput, setFamilyInput] = useState('CANTAR');
   const [familyResults, setFamilyResults] = useState<RackWordMatch[]>([]);
+  const [strictAccents, setStrictAccents] = useState(false);
+
+  const [creatorPhase, setCreatorPhase] = useState<'cifras' | 'letras'>('cifras');
+  const [creatorNums, setCreatorNums] = useState('100, 75, 50, 25, 6, 3');
+  const [creatorTarget, setCreatorTarget] = useState('952');
+  const [creatorLetters, setCreatorLetters] = useState('ESTACIONAR');
+  const [creatorNotice, setCreatorNotice] = useState<string | null>(null);
 
   const handleVerifyWordApi = async (overrideWord?: string) => {
-    const clean = normalizeWord(overrideWord ?? wordQuery).replace(
-      /[^A-ZÑ]/g,
-      '',
-    );
+    const raw = (overrideWord ?? wordQuery).trim().toUpperCase();
+    const clean = strictAccents
+      ? raw.replace(/[^A-ZÑÁÉÍÓÚÜ]/g, '')
+      : normalizeWord(raw).replace(/[^A-ZÑ]/g, '');
     if (!clean) return;
     setVerifyingWord(true);
-    const res = await verifyWordViaApi(clean);
+    const res = await verifyWordViaApi(clean, undefined, {
+      strictAccents,
+    });
     setVerifyingWord(false);
     if (!res.ok) {
       soundEngine.play('error');
@@ -290,6 +305,18 @@ export function DictionaryLab({ dictStats }: DictionaryLabProps) {
               {verifyingWord ? 'Verificando…' : 'Verificar'}
             </button>
           </form>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={strictAccents}
+              onChange={(e) => setStrictAccents(e.target.checked)}
+              className="w-4 h-4 accent-amber-400"
+            />
+            <span>
+              Modo estricto (exige tildes reales en español, p. ej. ÁRBOL vs ARBOL)
+            </span>
+          </label>
 
           {validation ? (
             <div
@@ -649,6 +676,153 @@ export function DictionaryLab({ dictStats }: DictionaryLabProps) {
           )}
         </section>
       </div>
+
+      {onPlayCustomPuzzle && (
+        <section className="bg-[#0F1B33] border border-amber-500/35 rounded-2xl p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-amber-400" />
+                <span>Creador de Pruebas Personalizadas</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Diseña tu propia prueba exacta de Cifras o tu atril de 10 Letras y
+                lánzala directamente al Plató para jugarla o compartir su código.
+              </p>
+            </div>
+            <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setCreatorPhase('cifras')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  creatorPhase === 'cifras'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Cifras
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreatorPhase('letras')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  creatorPhase === 'letras'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Letras
+              </button>
+            </div>
+          </div>
+
+          {creatorPhase === 'cifras' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  6 Números iniciales
+                </label>
+                <input
+                  type="text"
+                  value={creatorNums}
+                  onChange={(e) => setCreatorNums(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 outline-none font-mono text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Objetivo (100–9999)
+                </label>
+                <input
+                  type="number"
+                  value={creatorTarget}
+                  onChange={(e) => setCreatorTarget(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 outline-none font-mono font-bold text-sm text-amber-300 tabular-nums"
+                />
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1">
+                Atril exacto de 10 letras (A–Z, Ñ)
+              </label>
+              <input
+                type="text"
+                maxLength={10}
+                value={creatorLetters}
+                onChange={(e) =>
+                  setCreatorLetters(
+                    normalizeWord(e.target.value).replace(/[^A-ZÑ]/g, ''),
+                  )
+                }
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-cyan-400 outline-none font-mono font-bold text-base uppercase tracking-widest text-white"
+              />
+            </div>
+          )}
+
+          {creatorNotice && (
+            <p className="text-xs text-rose-300 font-medium">{creatorNotice}</p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCreatorNotice(null);
+                if (creatorPhase === 'cifras') {
+                  const nums = creatorNums
+                    .split(/[\s,;]+/)
+                    .map((s) => Number(s.trim()))
+                    .filter((n) => Number.isInteger(n) && n > 0);
+                  const tgt = Number(creatorTarget.trim());
+                  if (nums.length !== 6 || !Number.isInteger(tgt) || tgt < 1 || tgt > 9999) {
+                    soundEngine.play('error');
+                    setCreatorNotice('Introduce exactamente 6 números válidos y un objetivo entre 1 y 9999.');
+                    return;
+                  }
+                  const sol = solveCifras(nums, tgt);
+                  soundEngine.play('gong');
+                  onPlayCustomPuzzle({
+                    id: `custom_${Date.now()}`,
+                    phase: 'cifras',
+                    label: `Personalizada · Objetivo ${tgt}`,
+                    target: tgt,
+                    numbers: nums,
+                    bestPossible: String(sol.bestValue),
+                    shareCode: `C:${tgt}:${nums.join(',')}`,
+                    createdAt: Date.now(),
+                  });
+                } else {
+                  const clean = normalizeWord(creatorLetters).replace(/[^A-ZÑ]/g, '');
+                  if (clean.length !== 10) {
+                    soundEngine.play('error');
+                    setCreatorNotice('El atril personalizado debe tener exactamente 10 letras.');
+                    return;
+                  }
+                  const letters = clean.split('');
+                  const best =
+                    dictionaryEngine.findValidWordsForRack(letters, 1)[0]?.word ??
+                    '-';
+                  soundEngine.play('gong');
+                  onPlayCustomPuzzle({
+                    id: `custom_${Date.now()}`,
+                    phase: 'letras',
+                    label: `Personalizada · ${letters.join('')}`,
+                    letters,
+                    bestPossible: best,
+                    shareCode: `L:${letters.join('')}`,
+                    createdAt: Date.now(),
+                  });
+                }
+              }}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm cursor-pointer"
+            >
+              <Play className="w-4 h-4" />
+              <span>Jugar ahora en el Plató</span>
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -68,6 +68,7 @@ import {
   subscribeToRoomSnapshot,
   type TeamId,
   toggleRoomReadyOrTeam,
+  updateMultiplayerRoomConfig,
 } from '../engine/multiplayer';
 import { soundEngine } from '../engine/sound';
 import type { AppSettings, PlayerStats } from '../engine/storage';
@@ -173,6 +174,82 @@ const FORMAT_LABELS: Record<MultiplayerFormatMode, string> = {
   letras: 'Sólo Letras',
 };
 
+interface MpModePreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  formatMode: MultiplayerFormatMode;
+  totalRounds: number;
+  cifrasSeconds: number;
+  letrasSeconds: number;
+  teamMode: boolean;
+  doubleFinalRound: boolean;
+  speedBonusEnabled: boolean;
+}
+
+const MP_MODE_PRESETS: MpModePreset[] = [
+  {
+    id: 'clasico_tv',
+    label: 'Clásico TV',
+    subtitle: '6 rondas · C&L · Final ×2',
+    formatMode: 'alterno',
+    totalRounds: 6,
+    cifrasSeconds: 40,
+    letrasSeconds: 30,
+    teamMode: false,
+    doubleFinalRound: true,
+    speedBonusEnabled: true,
+  },
+  {
+    id: 'relampago',
+    label: 'Relámpago',
+    subtitle: '4 rondas · 25s/20s · Turbo',
+    formatMode: 'alterno',
+    totalRounds: 4,
+    cifrasSeconds: 25,
+    letrasSeconds: 20,
+    teamMode: false,
+    doubleFinalRound: false,
+    speedBonusEnabled: true,
+  },
+  {
+    id: 'copa_equipos',
+    label: 'Copa Equipos',
+    subtitle: '8 rondas · Azul vs Rojo',
+    formatMode: 'alterno',
+    totalRounds: 8,
+    cifrasSeconds: 40,
+    letrasSeconds: 30,
+    teamMode: true,
+    doubleFinalRound: true,
+    speedBonusEnabled: true,
+  },
+  {
+    id: 'maraton_cifras',
+    label: 'Sólo Cifras',
+    subtitle: '6 rondas · 45s cálculo',
+    formatMode: 'cifras',
+    totalRounds: 6,
+    cifrasSeconds: 45,
+    letrasSeconds: 30,
+    teamMode: false,
+    doubleFinalRound: true,
+    speedBonusEnabled: true,
+  },
+  {
+    id: 'duelo_lexico',
+    label: 'Sólo Letras',
+    subtitle: '6 rondas · 30s diccionario',
+    formatMode: 'letras',
+    totalRounds: 6,
+    cifrasSeconds: 40,
+    letrasSeconds: 30,
+    teamMode: false,
+    doubleFinalRound: true,
+    speedBonusEnabled: true,
+  },
+];
+
 export function MultiplayerArena({
   stats: _stats,
   settings,
@@ -263,6 +340,7 @@ export function MultiplayerArena({
   const prevStatusRef = useRef<string | null>(null);
   const lastSeenReactionIdRef = useRef<string | null>(null);
   const prevUrgentSecRef = useRef<number>(-1);
+  const prevExtensionsRef = useRef<number>(0);
 
   const isHost = Boolean(room && user && room.hostUid === user.uid);
   const isHostedRoom = Boolean(
@@ -416,6 +494,7 @@ export function MultiplayerArena({
     initializedRoundKeyRef.current = roundKey;
     finalizedRoundRef.current = -1;
     prevUrgentSecRef.current = -1;
+    prevExtensionsRef.current = room.extensionsUsed ?? 0;
 
     setCifrasWarning(null);
     setLetrasWarning(null);
@@ -466,8 +545,17 @@ export function MultiplayerArena({
         setCabeceraPlaying(false);
         soundEngine.play('gong');
       } else if (room.status === 'round_results') {
-        soundEngine.finishRoundTrackNaturally();
-        soundEngine.play('gong');
+        const syncedNow = Date.now() + clockOffsetMs;
+        const remAtFinish = Math.max(
+          0,
+          Math.ceil((room.roundEndsAtMs - syncedNow) / 1000),
+        );
+        if (remAtFinish <= 1 && soundEngine.isCountdownTrackPlaying()) {
+          soundEngine.finishRoundTrackNaturally();
+        } else {
+          soundEngine.stopRoundTrack();
+          soundEngine.play('gong');
+        }
       } else if (room.status === 'finished') {
         soundEngine.stopRoundTrack();
         const winner = players[0];
@@ -491,7 +579,7 @@ export function MultiplayerArena({
       }
       prevStatusRef.current = room.status;
     }
-  }, [room, players, user, onSyncMatchWin]);
+  }, [room, players, user, onSyncMatchWin, clockOffsetMs]);
 
   // Synchronized countdown clock using server clock offset + CPU-aware tick interval
   useEffect(() => {
@@ -518,25 +606,43 @@ export function MultiplayerArena({
     if (!room || room.status !== 'playing') {
       return;
     }
+    const syncedNow = Date.now() + clockOffsetMs;
+    const liveRem = Math.max(
+      0,
+      Math.ceil((room.roundEndsAtMs - syncedNow) / 1000),
+    );
     const configuredDuration =
       room.roundPhase === 'cifras' ? room.cifrasSeconds : room.letrasSeconds;
-    const isActiveForAudio = room.status === 'playing' && !mySubmission;
+
+    if (audioMuted) {
+      soundEngine.stopRoundTrack();
+      return;
+    }
+
+    const currentExt = room.extensionsUsed ?? 0;
+    if (currentExt > prevExtensionsRef.current) {
+      prevExtensionsRef.current = currentExt;
+      soundEngine.syncExtraTime(room.roundPhase, liveRem, configuredDuration);
+    }
+
+    const isActiveForAudio = room.status === 'playing' && liveRem > 0;
     soundEngine.syncRoundAudio({
       phase: room.roundPhase,
-      timeLeft,
+      timeLeft: liveRem,
       configuredDuration,
       isRoundActive: isActiveForAudio,
       isPaused: false,
-      playTensionBeforeCountdown: ambientTensionEnabled,
+      playTensionBeforeCountdown: ambientTensionEnabled || liveRem <= 40,
     });
     if (
       isActiveForAudio &&
-      timeLeft > 0 &&
-      timeLeft <= 10 &&
-      timeLeft !== prevUrgentSecRef.current &&
+      !mySubmission &&
+      liveRem > 0 &&
+      liveRem <= 10 &&
+      liveRem !== prevUrgentSecRef.current &&
       !soundEngine.isRoundTrackPlaying()
     ) {
-      prevUrgentSecRef.current = timeLeft;
+      prevUrgentSecRef.current = liveRem;
       soundEngine.play('urgent');
     }
   }, [
@@ -544,9 +650,13 @@ export function MultiplayerArena({
     room?.roundPhase,
     room?.cifrasSeconds,
     room?.letrasSeconds,
+    room?.roundEndsAtMs,
+    room?.extensionsUsed,
+    clockOffsetMs,
     timeLeft,
     mySubmission,
     ambientTensionEnabled,
+    audioMuted,
   ]);
 
   // Host auto-finalizes round when everyone answered or server timer expires
@@ -643,7 +753,11 @@ export function MultiplayerArena({
     const next = !audioMuted;
     soundEngine.setMuted(next);
     setAudioMuted(next);
-    if (next) setCabeceraPlaying(false);
+    if (next) {
+      setCabeceraPlaying(false);
+    } else {
+      soundEngine.play('tick');
+    }
   };
 
   const handleToggleCabecera = () => {
@@ -661,11 +775,32 @@ export function MultiplayerArena({
     }
   };
 
-  const handleCreateRoom = async () => {
+  const applyModePreset = (preset: MpModePreset) => {
+    soundEngine.play('tile');
+    setFormatMode(preset.formatMode);
+    setTotalRounds(preset.totalRounds);
+    setCifrasSec(preset.cifrasSeconds);
+    setLetrasSec(preset.letrasSeconds);
+    setTeamMode(preset.teamMode);
+    setDoubleFinalRound(preset.doubleFinalRound);
+    setSpeedBonusEnabled(preset.speedBonusEnabled);
+  };
+
+  const handleCreateRoom = async (presetOverride?: MpModePreset) => {
     if (!user || !isVerified) return;
     soundEngine.play('tick');
     setBusyAction(true);
     setHubError(null);
+    const activePreset = presetOverride;
+    if (activePreset) {
+      setFormatMode(activePreset.formatMode);
+      setTotalRounds(activePreset.totalRounds);
+      setCifrasSec(activePreset.cifrasSeconds);
+      setLetrasSec(activePreset.letrasSeconds);
+      setTeamMode(activePreset.teamMode);
+      setDoubleFinalRound(activePreset.doubleFinalRound);
+      setSpeedBonusEnabled(activePreset.speedBonusEnabled);
+    }
     try {
       const cleanName =
         nickname.trim() ||
@@ -679,16 +814,20 @@ export function MultiplayerArena({
         hostUid: user.uid,
         hostName: cleanName,
         title: roomTitle.trim() || `Plató de ${cleanName}`,
-        totalRounds,
-        cifrasSeconds: cifrasSec,
-        letrasSeconds: letrasSec,
+        totalRounds: activePreset ? activePreset.totalRounds : totalRounds,
+        cifrasSeconds: activePreset ? activePreset.cifrasSeconds : cifrasSec,
+        letrasSeconds: activePreset ? activePreset.letrasSeconds : letrasSec,
         avatarColor,
         photoURL: user.photoURL ?? undefined,
         isPublic: isPublicRoom,
-        formatMode,
-        teamMode,
-        speedBonusEnabled,
-        doubleFinalRound,
+        formatMode: activePreset ? activePreset.formatMode : formatMode,
+        teamMode: activePreset ? activePreset.teamMode : teamMode,
+        speedBonusEnabled: activePreset
+          ? activePreset.speedBonusEnabled
+          : speedBonusEnabled,
+        doubleFinalRound: activePreset
+          ? activePreset.doubleFinalRound
+          : doubleFinalRound,
       });
       soundEngine.play('exact');
       setCreatedByMePin(pin);
@@ -988,6 +1127,28 @@ export function MultiplayerArena({
       );
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleHostUpdateConfig = async (patch: {
+    formatMode?: MultiplayerFormatMode;
+    totalRounds?: number;
+    cifrasSeconds?: number;
+    letrasSeconds?: number;
+    teamMode?: boolean;
+    doubleFinalRound?: boolean;
+    speedBonusEnabled?: boolean;
+  }) => {
+    if (!room || !isHost || room.status !== 'lobby') return;
+    soundEngine.play('tile');
+    setRoomActionError(null);
+    try {
+      await updateMultiplayerRoomConfig(room.roomPin, patch);
+    } catch (err) {
+      soundEngine.play('error');
+      setRoomActionError(
+        err instanceof Error ? err.message : 'No se pudo actualizar el modo.',
+      );
     }
   };
 
@@ -1324,6 +1485,60 @@ export function MultiplayerArena({
               </div>
             </div>
 
+            {/* Agile 1-click Mode Presets */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                  Modos rápidos (1 clic)
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  Pulsa para aplicar o lanza directo
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {MP_MODE_PRESETS.map((preset) => {
+                  const isActive =
+                    formatMode === preset.formatMode &&
+                    totalRounds === preset.totalRounds &&
+                    cifrasSec === preset.cifrasSeconds &&
+                    letrasSec === preset.letrasSeconds &&
+                    teamMode === preset.teamMode &&
+                    doubleFinalRound === preset.doubleFinalRound;
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-colors ${
+                        isActive
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-[0_0_16px_rgba(34,211,238,0.18)]'
+                          : 'bg-slate-950/75 border-slate-800 hover:border-slate-600 text-slate-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyModePreset(preset)}
+                        className="text-left cursor-pointer"
+                      >
+                        <div className="text-xs font-extrabold text-white">
+                          {preset.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                          {preset.subtitle}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleCreateRoom(preset)}
+                        className="w-full min-h-[28px] px-2 rounded-lg bg-amber-400/20 hover:bg-amber-400 hover:text-slate-950 text-amber-300 font-bold text-[10px] uppercase tracking-wider transition-colors cursor-pointer"
+                      >
+                        Crear ya
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Format selector */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -1335,7 +1550,10 @@ export function MultiplayerArena({
                     <button
                       key={fmt}
                       type="button"
-                      onClick={() => setFormatMode(fmt)}
+                      onClick={() => {
+                        soundEngine.play('tick');
+                        setFormatMode(fmt);
+                      }}
                       className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                         formatMode === fmt
                           ? 'bg-cyan-500 text-slate-950 border-cyan-300'
@@ -1349,54 +1567,81 @@ export function MultiplayerArena({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="space-y-2.5">
               <div className="space-y-1">
                 <label className="text-[11px] font-semibold uppercase text-slate-400">
                   Rondas
                 </label>
-                <select
-                  value={totalRounds}
-                  onChange={(e) => setTotalRounds(Number(e.target.value))}
-                  className="w-full min-h-[40px] px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
-                >
+                <div className="grid grid-cols-5 gap-1.5">
                   {[4, 6, 8, 10, 12].map((r) => (
-                    <option key={r} value={r}>
-                      {r} rondas
-                    </option>
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.play('tick');
+                        setTotalRounds(r);
+                      }}
+                      className={`min-h-[36px] rounded-lg border font-mono text-xs font-bold cursor-pointer ${
+                        totalRounds === r
+                          ? 'bg-amber-400 text-slate-950 border-amber-300'
+                          : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {r}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold uppercase text-slate-400">
-                  Cifras (s)
-                </label>
-                <select
-                  value={cifrasSec}
-                  onChange={(e) => setCifrasSec(Number(e.target.value))}
-                  className="w-full min-h-[40px] px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
-                >
-                  {[30, 40, 45, 60].map((s) => (
-                    <option key={s} value={s}>
-                      {s}s
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold uppercase text-slate-400">
-                  Letras (s)
-                </label>
-                <select
-                  value={letrasSec}
-                  onChange={(e) => setLetrasSec(Number(e.target.value))}
-                  className="w-full min-h-[40px] px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
-                >
-                  {[25, 30, 40, 50].map((s) => (
-                    <option key={s} value={s}>
-                      {s}s
-                    </option>
-                  ))}
-                </select>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold uppercase text-slate-400">
+                    Cifras (s)
+                  </label>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[25, 30, 40, 45].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.play('tick');
+                          setCifrasSec(s);
+                        }}
+                        className={`min-h-[36px] rounded-lg border font-mono text-xs font-bold cursor-pointer ${
+                          cifrasSec === s
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-cyan-400/50'
+                        }`}
+                      >
+                        {s}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold uppercase text-slate-400">
+                    Letras (s)
+                  </label>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[20, 30, 40, 50].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.play('tick');
+                          setLetrasSec(s);
+                        }}
+                        className={`min-h-[36px] rounded-lg border font-mono text-xs font-bold cursor-pointer ${
+                          letrasSec === s
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-cyan-400/50'
+                        }`}
+                      >
+                        {s}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1904,6 +2149,96 @@ export function MultiplayerArena({
               })}
             </div>
 
+            {isHost && (
+              <div className="bg-slate-950/75 border border-cyan-500/30 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-300">
+                    Ajuste ágil de modo en sala
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MP_MODE_PRESETS.map((p) => {
+                      const activePreset =
+                        (room.formatMode ?? 'alterno') === p.formatMode &&
+                        room.totalRounds === p.totalRounds &&
+                        Boolean(room.teamMode) === p.teamMode &&
+                        Boolean(room.doubleFinalRound) === p.doubleFinalRound;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            void handleHostUpdateConfig({
+                              formatMode: p.formatMode,
+                              totalRounds: p.totalRounds,
+                              cifrasSeconds: p.cifrasSeconds,
+                              letrasSeconds: p.letrasSeconds,
+                              teamMode: p.teamMode,
+                              doubleFinalRound: p.doubleFinalRound,
+                              speedBonusEnabled: p.speedBonusEnabled,
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            activePreset
+                              ? 'bg-amber-400 text-slate-950 border-amber-300'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {(['alterno', 'cifras', 'letras'] as MultiplayerFormatMode[]).map(
+                    (fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => void handleHostUpdateConfig({ formatMode: fmt })}
+                        className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                          (room.formatMode ?? 'alterno') === fmt
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'bg-slate-900 text-slate-300 border-slate-700'
+                        }`}
+                      >
+                        {FORMAT_LABELS[fmt]}
+                      </button>
+                    ),
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleHostUpdateConfig({ teamMode: !room.teamMode })
+                    }
+                    className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                      room.teamMode
+                        ? 'bg-sky-500 text-slate-950 border-sky-300'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Equipos {room.teamMode ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleHostUpdateConfig({
+                        doubleFinalRound: !room.doubleFinalRound,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                      room.doubleFinalRound
+                        ? 'bg-amber-500 text-slate-950 border-amber-300'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Final ×2 {room.doubleFinalRound ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-400">
                 {room.totalRounds} rondas · {room.cifrasSeconds}s Cifras ·{' '}
@@ -2011,7 +2346,9 @@ export function MultiplayerArena({
       )}
 
       {/* ==================== PLAYING ==================== */}
-      {room.status === 'playing' && (
+      {room.status === 'playing' && (() => {
+        const mpClimaxThreshold = room.roundPhase === 'letras' ? 5 : 4;
+        return (
         <div
           className={`space-y-4 ${getCountdownClimaxStageClass({
             active: !mySubmission,
@@ -2020,6 +2357,7 @@ export function MultiplayerArena({
               room.roundPhase === 'cifras'
                 ? room.cifrasSeconds
                 : room.letrasSeconds,
+            phase: room.roundPhase,
             enabled: settings?.climaxFlashFinal5sEnabled ?? true,
             reducedMotion: Boolean(
               prefersReducedMotion || settings?.reducedMotion,
@@ -2034,6 +2372,7 @@ export function MultiplayerArena({
                 ? room.cifrasSeconds
                 : room.letrasSeconds
             }
+            phase={room.roundPhase}
             enabled={settings?.climaxFlashFinal5sEnabled ?? true}
           />
           <div className="broadcast-card bg-[#0F1B33] border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
@@ -2062,9 +2401,9 @@ export function MultiplayerArena({
 
             <div className="flex flex-wrap items-center gap-3">
               <motion.div
-                key={timeLeft <= 5 && !mySubmission ? `mp_tick_${timeLeft}` : 'mp_steady'}
+                key={timeLeft <= mpClimaxThreshold && !mySubmission ? `mp_tick_${timeLeft}` : 'mp_steady'}
                 initial={
-                  timeLeft <= 5 &&
+                  timeLeft <= mpClimaxThreshold &&
                   timeLeft > 0 &&
                   !mySubmission &&
                   (settings?.climaxFlashFinal5sEnabled ?? true) &&
@@ -2075,7 +2414,7 @@ export function MultiplayerArena({
                 animate={{ scale: 1, rotate: 0 }}
                 transition={{ type: 'spring', stiffness: 480, damping: 14 }}
                 className={`px-4 py-2 rounded-2xl border font-mono font-black text-3xl tabular-nums flex items-center gap-2 ${
-                  timeLeft <= 5 && !mySubmission
+                  timeLeft <= mpClimaxThreshold && !mySubmission
                     ? 'bg-rose-600/80 border-amber-300 text-white shadow-[0_0_26px_rgba(244,63,94,0.85)]'
                     : timeLeft <= 10
                       ? 'bg-rose-950/70 border-rose-400 text-rose-300'
@@ -2356,7 +2695,8 @@ export function MultiplayerArena({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ==================== ROUND RESULTS ==================== */}
       {room.status === 'round_results' && (

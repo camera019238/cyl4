@@ -311,12 +311,150 @@
         "elapsedMs",
         "createdAt"
       ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferencias visuales, de audio y ajustes completos del plató sincronizados por usuario.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "avatarColor": {
+          "type": "string",
+          "enum": ["cyan", "amber", "emerald", "rose", "violet"]
+        },
+        "studioTheme": {
+          "type": "string",
+          "enum": [
+            "tv_azul",
+            "galaxia_oro",
+            "esmeralda",
+            "carmesi",
+            "neon_cyber",
+            "matrix_phos",
+            "amatista_real",
+            "eclipse_solar"
+          ]
+        },
+        "fontTheme": {
+          "type": "string",
+          "enum": [
+            "jakarta_puro",
+            "plato_mix",
+            "vanguardia_syne",
+            "gala_editorial",
+            "clasico_tv"
+          ]
+        },
+        "settings": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "avatarColor",
+        "studioTheme",
+        "fontTheme",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserRecords": {
+      "title": "UserRecords",
+      "description": "Récords personales, logros, historial, retos diarios, misiones y cuaderno guardados en la nube.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gamesPlayed": { "type": "integer" },
+        "roundsPlayed": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "exactCifrasCount": { "type": "integer" },
+        "approxCifrasCount": { "type": "integer" },
+        "cifrasRounds": { "type": "integer" },
+        "letrasRounds": { "type": "integer" },
+        "validLetrasCount": { "type": "integer" },
+        "longestWord": { "type": "string", "maxLength": 24 },
+        "topWords": { "type": "array" },
+        "wordLengthCounts": { "type": "object" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "survivalBestRounds": { "type": "integer" },
+        "bombaBestScore": { "type": "integer" },
+        "dueloFinalWins": { "type": "integer" },
+        "cpuWins": { "type": "integer" },
+        "cpuLosses": { "type": "integer" },
+        "cpuDraws": { "type": "integer" },
+        "dailyRecords": { "type": "object" },
+        "claimedDailyMissions": { "type": "object" },
+        "history": { "type": "array" },
+        "savedPuzzles": { "type": "array" },
+        "challenges": { "type": "object" },
+        "unlockedAchievements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "gamesPlayed",
+        "roundsPlayed",
+        "totalPoints",
+        "exactCifrasCount",
+        "approxCifrasCount",
+        "cifrasRounds",
+        "letrasRounds",
+        "validLetrasCount",
+        "longestWord",
+        "topWords",
+        "wordLengthCounts",
+        "currentStreak",
+        "bestStreak",
+        "survivalBestRounds",
+        "bombaBestScore",
+        "dueloFinalWins",
+        "cpuWins",
+        "cpuLosses",
+        "cpuDraws",
+        "dailyRecords",
+        "claimedDailyMissions",
+        "history",
+        "savedPuzzles",
+        "challenges",
+        "unlockedAchievements",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Perfil privado y progreso de cada usuario autenticado, accesible solo por su propietario."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Subcolección privada de ajustes y preferencias de tema/fuente/audio del usuario (documento 'current')."
+    },
+    "/users/{userId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/UserRecords" },
+      "description": "Subcolección privada de récords, logros, historial, retos diarios y cuaderno del usuario (documento 'summary')."
     },
     "/rooms/{roomPin}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },

@@ -25,7 +25,12 @@ export type SoundEffectType =
   | 'fanfareIntro'
   | 'stageWhoosh'
   | 'climaxFlash'
-  | 'cabecera';
+  | 'cabecera'
+  | 'freeze'
+  | 'rouletteTick'
+  | 'rouletteWin'
+  | 'betDouble'
+  | 'missionDone';
 
 const BUTTON_GONG_URL = './assets/aistudio/button-gong_26dfc93d.mp3';
 const INFINITE_LOOP_URL = './assets/aistudio/infinite-loop_8ae8f147.mp3';
@@ -93,9 +98,14 @@ class StudioSoundEngine {
     this.muted = muted;
     this.applyAllAudioVolumes();
     if (muted) {
+      this.stopRoundTrack();
       this.stopCabecera();
       this.stopInfiniteLoopOnly();
     } else {
+      const ctx = this.ensureContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
       this.syncAmbientBackground();
     }
   }
@@ -549,6 +559,7 @@ class StudioSoundEngine {
     configuredDuration: number;
     isRoundActive: boolean;
     isPaused: boolean;
+    isFrozen?: boolean;
     playTensionBeforeCountdown?: boolean;
   }): void {
     const {
@@ -557,6 +568,7 @@ class StudioSoundEngine {
       configuredDuration,
       isRoundActive,
       isPaused,
+      isFrozen = false,
       playTensionBeforeCountdown = false,
     } = params;
     if (this.muted) {
@@ -564,29 +576,49 @@ class StudioSoundEngine {
       this.stopInfiniteLoopOnly();
       return;
     }
-    if (!isRoundActive || (configuredDuration > 0 && timeLeft <= 0)) {
+    if (!isRoundActive) {
       if (this.finishingCountdownTrack) {
         return;
       }
-      if (!isRoundActive) {
-        this.stopRoundTrack();
+      if (
+        configuredDuration > 0 &&
+        timeLeft <= 0 &&
+        (this.isCountdownTrackPlaying() || (this.roundTrackActive && Boolean(this.roundAudioPhase)))
+      ) {
+        this.finishRoundTrackNaturally();
         return;
       }
+      this.stopRoundTrack();
+      return;
+    }
+    if (configuredDuration > 0 && timeLeft <= 0) {
+      if (this.finishingCountdownTrack) {
+        return;
+      }
+      if (this.isCountdownTrackPlaying() || (this.roundTrackActive && Boolean(this.roundAudioPhase))) {
+        this.finishRoundTrackNaturally();
+        return;
+      }
+      this.stopRoundTrack();
+      return;
     }
     this.finishingCountdownTrack = false;
+    if (isFrozen) {
+      this.pauseRoundTrack(true);
+      return;
+    }
     if (isPaused) {
-      this.pauseRoundTrack();
+      this.pauseRoundTrack(false);
       return;
     }
 
     const trackLen = ROUND_TRACK_DURATION_SECONDS[phase];
     const isInfiniteLoopMode = INFINITE_LOOP_MODES.has(configuredDuration);
     const shouldPlayFinalTrack =
-      (!isInfiniteLoopMode || playTensionBeforeCountdown) &&
-      configuredDuration > 0 &&
-      timeLeft <= trackLen;
+      configuredDuration > 0 && timeLeft <= trackLen;
     const shouldPlayInfiniteLoop =
-      isInfiniteLoopMode || (playTensionBeforeCountdown && configuredDuration > 0 && timeLeft > trackLen);
+      (isInfiniteLoopMode || (playTensionBeforeCountdown && configuredDuration > 0)) &&
+      (configuredDuration === 0 || timeLeft > trackLen);
 
     if (shouldPlayFinalTrack) {
       this.stopInfiniteLoopOnly();
@@ -678,7 +710,7 @@ class StudioSoundEngine {
     });
   }
 
-  pauseRoundTrack(): void {
+  pauseRoundTrack(suppressAmbient = false): void {
     for (const ph of ['cifras', 'letras'] as const) {
       const audio = this.roundAudios[ph];
       if (audio && !audio.paused) {
@@ -690,6 +722,10 @@ class StudioSoundEngine {
       }
     }
     this.roundTrackActive = false;
+    if (suppressAmbient) {
+      this.stopInfiniteLoopOnly();
+      return;
+    }
     this.syncAmbientBackground();
   }
 
@@ -728,6 +764,12 @@ class StudioSoundEngine {
     return Boolean(audio && !audio.paused && !audio.ended);
   }
 
+  isFinishingCountdownTrack(): boolean {
+    if (!this.finishingCountdownTrack || !this.roundAudioPhase) return false;
+    const audio = this.roundAudios[this.roundAudioPhase];
+    return Boolean(audio && !audio.ended);
+  }
+
   syncExtraTime(
     phase: RoundTrackPhase,
     newTimeLeft: number,
@@ -756,26 +798,36 @@ class StudioSoundEngine {
   }
 
   finishRoundTrackNaturally(): void {
-    if (this.isCountdownTrackPlaying() && this.roundAudioPhase) {
-      const phase = this.roundAudioPhase;
-      const audio = this.roundAudios[phase];
-      if (audio) {
-        this.finishingCountdownTrack = true;
-        audio.onended = () => {
-          if (this.roundAudios[phase] === audio) {
-            this.roundTrackActive = false;
-            this.roundAudioPhase = null;
-            this.finishingCountdownTrack = false;
-            try {
-              audio.currentTime = 0;
-            } catch {
-              // Ignore reset errors
-            }
-            this.syncAmbientBackground();
-          }
-        };
-        return;
+    if (this.finishingCountdownTrack) {
+      return;
+    }
+    const phase = this.roundAudioPhase;
+    const audio = phase ? this.roundAudios[phase] : undefined;
+    if (this.roundTrackActive && phase && audio && !audio.ended) {
+      this.finishingCountdownTrack = true;
+      if (audio.paused) {
+        audio.volume = this.getNormalVolume();
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            this.stopRoundTrack();
+          });
+        }
       }
+      audio.onended = () => {
+        if (this.roundAudios[phase] === audio) {
+          this.roundTrackActive = false;
+          this.roundAudioPhase = null;
+          this.finishingCountdownTrack = false;
+          try {
+            audio.currentTime = 0;
+          } catch {
+            // Ignore reset errors
+          }
+          this.syncAmbientBackground();
+        }
+      };
+      return;
     }
     this.stopRoundTrack();
   }
@@ -1443,6 +1495,57 @@ class StudioSoundEngine {
             pan,
           );
         });
+        break;
+      case 'freeze':
+        // Crystalline ice-chime freeze cue
+        noiseBurst({
+          duration: 0.24 * L,
+          filterType: 'highpass',
+          freq: 3600,
+          endFreq: 7200,
+          q: 1.5,
+          gain: 0.08,
+          attack: 0.01,
+          wet: 0.48,
+        });
+        acousticBell(1760, 0.42 * L, 0.11, 0, -0.25);
+        acousticBell(2349.32, 0.48 * L, 0.1, 0.045, 0.25);
+        acousticBell(2793.83, 0.56 * L, 0.08, 0.09, 0);
+        break;
+
+      case 'rouletteTick':
+        noiseBurst({
+          duration: 0.014,
+          filterType: 'bandpass',
+          freq: 2900,
+          endFreq: 1600,
+          q: 2.8,
+          gain: 0.11,
+          attack: 0.001,
+          wet: 0.12,
+        });
+        tone(760, 520, 0.025, 'triangle', 0.065, 0, 2200, 0.08);
+        break;
+
+      case 'rouletteWin':
+        marimbaHit(587.33, 0.2 * L, 0.14, 0, -0.2);
+        marimbaHit(880.0, 0.22 * L, 0.14, 0.075, 0);
+        acousticBell(1174.66, 0.52 * L, 0.14, 0.15, 0.2);
+        acousticBell(1760.0, 0.68 * L, 0.1, 0.23, 0);
+        break;
+
+      case 'betDouble':
+        brassNote(440, 440, 0.18 * L, 0.12, 0, 2200, -0.18);
+        brassNote(659.25, 659.25, 0.34 * L, 0.13, 0.1, 2700, 0.18);
+        acousticBell(1318.51, 0.52 * L, 0.11, 0.16, 0);
+        break;
+
+      case 'missionDone':
+        marimbaHit(523.25, 0.18 * L, 0.13, 0, -0.25);
+        marimbaHit(659.25, 0.18 * L, 0.13, 0.065, -0.08);
+        marimbaHit(783.99, 0.2 * L, 0.14, 0.13, 0.08);
+        acousticBell(1046.5, 0.55 * L, 0.14, 0.2, 0);
+        acousticBell(1567.98, 0.65 * L, 0.11, 0.27, 0.2);
         break;
     }
   }
